@@ -44,7 +44,7 @@ DEFAULT_CONFIG = {
     },
     # Hold these together for calibration_hold_s seconds to start the calibration ([] = off).
     # Names: KEY_SPACE / KEY_B / KEY_C / KEY_Q (side buttons), BTN_TOUCH (trigger).
-    "calibration_combo": ["KEY_SPACE"],
+    "calibration_combo": ["KEY_C"],
     "calibration_hold_s": 3.0,
     "filter": {"mode": "frames", "min_cutoff": 1.0, "beta": 0.003, "prediction_ms": 0.0},
     "calibration": None,  # filled by gaime-calibrate
