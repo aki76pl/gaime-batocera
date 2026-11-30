@@ -72,4 +72,4 @@ przytrzymaj C przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone 
 
 ## License
 
-All rights reserved. Use, copying or sharing requires the author's prior consent, see [LICENSE](LICENSE).
+Private, non-commercial use only. Sharing, redistribution or commercial use requires the author's prior consent, see [LICENSE](LICENSE).
