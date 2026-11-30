@@ -105,6 +105,7 @@ class Gun:
                     if not self.in_range:
                         self.filter.reset()
                 elif e.code == ecodes.BTN_TOUCH:
+                    self.hold("BTN_TOUCH", e.value)
                     if e.value:
                         off = self.btn.get("offscreen_trigger")
                         self.trigger_code = off if (not self.in_range and off is not None) else self.btn.get("trigger")
@@ -125,14 +126,18 @@ class Gun:
                 if isinstance(name, list):
                     name = name[0]
                 self.press(self.btn.get(name), e.value)
-                (self.held_keys.add if e.value else self.held_keys.discard)(name)
-                if self.combo and self.combo <= self.held_keys:
-                    if self.combo_since is None:
-                        self.combo_since = time.monotonic()
-                else:
-                    self.combo_since = None
+                self.hold(name, e.value)
             elif e.type == ecodes.EV_SYN and e.code == ecodes.SYN_REPORT:
                 self.ui.syn()
+
+    def hold(self, name, value):
+        """Track held gun keys (KEY_* names, BTN_TOUCH = trigger) for the calibration combo."""
+        (self.held_keys.add if value else self.held_keys.discard)(name)
+        if self.combo and self.combo <= self.held_keys:
+            if self.combo_since is None:
+                self.combo_since = time.monotonic()
+        else:
+            self.combo_since = None
 
     def release_all(self):
         for code, n in list(self.pressed.items()):
