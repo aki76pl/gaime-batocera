@@ -18,10 +18,15 @@ Batocera's own `/etc/udev/rules.d/99-gun-calibrator.rules` tags every device who
 Flycast, etc. without any extra udev rule.
 
 Pipeline per report: calibration (least-squares homography from 9 points, or 4 points, or a 3x3/4x4
-inverse-distance grid) → camera-frame filter → One Euro smoothing (level 0..10, default 5 =
+inverse-distance grid) → camera-frame filter → jump guard → One Euro smoothing (level 0..10, default 5 =
 MinCutoff 1.0, Beta 0.003; every 2 levels halve both; 0 = no filter).
 The gun's camera sees the screen ~30x/s but reports at 250 Hz by extrapolating; the filter keeps only the
 real camera frames, which removes most of the jitter. Ported from the Windows apps GaimePcBridge / GaimeRetroBat.
+
+The camera finds the screen by its edge, so on black or very bright pictures (e.g. the game list) it loses
+the edge and reports positions far away in random directions. The jump guard holds a frame that lands
+more than `"jump_limit"` (fraction of the screen width, default 0.2, 0 = off) from the last good one until
+the next frame confirms it.
 
 ## Default buttons
 
@@ -71,6 +76,14 @@ On the test screen `KEY_C` = more smoothing, `KEY_B` = less (level 0..10, the cr
 saved calibration, so only the smoothing changes. More smoothing = steadier aim, but the crosshair lags
 behind fast moves.
 
+## White border in games
+
+Shoot the **"Biala ramka w grach"** box on the test screen to turn the white lightgun border on/off (it is
+shown on the calibration screens too), `KEY_SPACE` saves it (`"borders"` in the config). The daemon then
+writes `/run/udev/rules.d/99-gaime-borders.rules` (tmpfs, rewritten on every start), which tags the virtual
+gun with `ID_INPUT_GUN_NEED_BORDERS=1` like Batocera's Sinden rule, and configgen draws its border in games
+(size: Batocera's gun border size setting). Not in the Batocera menu.
+
 ---
 
 ## Po polsku (skrót)
@@ -78,7 +91,8 @@ behind fast moves.
 Demon `gaime_gun.py` przejmuje pistolet G'AIM'E i tworzy wirtualny pistolet „GAIME Lightgun calibrated”,
 który Batocera sama rozpoznaje jako lightgun. Instalacja: `sh install.sh` na Batocerze. Kalibracja:
 przytrzymaj C przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje. Wygładzanie (0–10): na ekranie testowym `C` mocniej,
-`B` słabiej; bez kalibracji: Porty → „GAIME Wygladzanie”.
+`B` słabiej; bez kalibracji: Porty → „GAIME Wygladzanie”. Biała ramka w grach: strzel w pole „Biala ramka
+w grach” na ekranie testowym. Filtr skoków odrzuca nagłe przeskoki celownika na czarnym lub białym obrazie.
 
 ## License
 

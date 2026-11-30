@@ -5,8 +5,9 @@ Aim at each target and pull the trigger. 3x3 targets by default (least-squares h
 the 4 corners only, --grid 3|4 for the Windows-style inverse-distance grid.
 Gun buttons: trigger = record point, B = back one point, Q = cancel.
 Test screen: trigger = test shot, C = more smoothing, B = less smoothing (level 0..10, live), Space = save,
-shot off the screen = calibrate again, Q = cancel. --smoothing opens the test screen with the saved
-calibration (only the smoothing level is saved).
+shot at the "white border" box = border on/off (shown here, drawn by Batocera in games), shot off the
+screen = calibrate again, Q = cancel. --smoothing opens the test screen with the saved calibration
+(then only smoothing and border are saved).
 The daemon must be stopped while this runs (it grabs the gun); the ports launcher handles that.
 """
 from __future__ import annotations
@@ -71,10 +72,19 @@ def main():
     mapper = None
     level = core.smoothing_level(cfg["filter"])
     prediction_ms = cfg["filter"].get("prediction_ms", 0.0)
+    jump = cfg["filter"].get("jump_limit", 0.2) * W
+    borders = bool(cfg.get("borders"))
+    border_white, border_black = core.border_width(W)
+    toggle_box = pygame.Rect(W // 2 - W // 7, int(H * 0.76), 2 * (W // 7), H // 11)
 
     def make_filter():
         p = core.smoothing_params(level)
-        return core.CameraFrameFilter(p["min_cutoff"], p["beta"], prediction_ms), p["mode"] == "frames"
+        return core.CameraFrameFilter(p["min_cutoff"], p["beta"], prediction_ms, jump), p["mode"] == "frames"
+
+    def draw_border():
+        if borders:
+            pygame.draw.rect(screen, (255, 255, 255), screen.get_rect().inflate(-2 * border_black, -2 * border_black),
+                             border_white)
 
     filt, use_filter = make_filter()
     hits: list[tuple[int, int]] = []
@@ -144,6 +154,7 @@ def main():
             break
 
         screen.fill((12, 12, 18))
+        draw_border()  # calibrate and test with the same picture edge the gun will see in games
         if len(points) < len(targets):
             i = len(points)
             if back and points:
@@ -189,11 +200,21 @@ def main():
                 sx, sy = nx * W, ny * H
                 if use_filter:
                     sx, sy = filt.process(raw[0], raw[1], (sx, sy), now)
-                crosshair(int(sx), int(sy), (60, 220, 255))
-                if trigger:
+                if trigger and toggle_box.collidepoint(sx, sy):
+                    borders = not borders
+                    print("borders", borders, flush=True)
+                elif trigger:
                     hits.append((int(sx), int(sy)))
             else:
                 filt.reset()
+            # white border toggle (shoot it)
+            pygame.draw.rect(screen, (40, 90, 50) if borders else (60, 40, 40), toggle_box)
+            pygame.draw.rect(screen, (230, 230, 230), toggle_box, 3)
+            img = small.render(f"Biala ramka w grach: {'TAK' if borders else 'NIE'}  (strzel tutaj)", True,
+                               (240, 240, 240))
+            screen.blit(img, img.get_rect(center=toggle_box.center))
+            if in_range:
+                crosshair(int(sx), int(sy), (60, 220, 255))
             for hx, hy in hits[-30:]:
                 pygame.draw.circle(screen, (255, 200, 0), (hx, hy), 7)
             # smoothing level bar
@@ -227,8 +248,10 @@ def main():
     if result is not None:
         cfg["calibration"] = result
     cfg["filter"].update(core.smoothing_params(level))
+    cfg["borders"] = borders
     core.save_config(cfg)
-    print("saved", core.CONFIG_PATH, "smoothing", cfg["filter"], "calibration", result or "unchanged")
+    print("saved", core.CONFIG_PATH, "smoothing", cfg["filter"], "borders", borders,
+          "calibration", result or "unchanged")
     return 0
 
 

@@ -9,6 +9,7 @@ import glob
 import json
 import math
 import os
+import subprocess
 
 import evdev
 from evdev import ecodes
@@ -48,7 +49,11 @@ DEFAULT_CONFIG = {
     "calibration_hold_s": 3.0,
     # Smoothing: set as a level 0..10 on the calibration test screen, which writes "level", "mode",
     # "min_cutoff" and "beta" (see smoothing_params).
-    "filter": {"mode": "frames", "min_cutoff": 1.0, "beta": 0.003, "prediction_ms": 0.0},
+    # jump_limit: jump guard (see CameraFrameFilter) as a fraction of the screen width, 0 = off.
+    "filter": {"mode": "frames", "min_cutoff": 1.0, "beta": 0.003, "prediction_ms": 0.0, "jump_limit": 0.2},
+    # White border around games (Batocera's lightgun border, like for Sinden guns): helps the gun's camera
+    # find the screen edge in dark/bright scenes. Set on the calibration test screen.
+    "borders": False,
     "calibration": None,  # filled by gaime-calibrate
     "edge": {"left": 0, "right": 0, "top": 0, "bottom": 0, "corners": 0, "center": 0},
 }
@@ -77,6 +82,46 @@ def save_config(cfg: dict) -> None:
     if os.path.exists(CONFIG_PATH):
         os.replace(CONFIG_PATH, CONFIG_PATH + ".bak")
     os.replace(tmp, CONFIG_PATH)
+
+
+BORDER_RULE = "/run/udev/rules.d/99-gaime-borders.rules"  # tmpfs: rewritten by the daemon on every start
+
+
+def set_border_rule(enabled: bool, device_name: str) -> bool:
+    """Tag the virtual gun with ID_INPUT_GUN_NEED_BORDERS=1 (what Batocera's Sinden rule does), so configgen
+    draws its white lightgun border in games. Takes effect for devices created after this call.
+    Returns True when the rule changed."""
+    rule = (f'SUBSYSTEM=="input", ATTRS{{name}}=="{device_name}", ENV{{ID_INPUT_GUN_NEED_BORDERS}}="1"\n'
+            if enabled else None)
+    try:
+        with open(BORDER_RULE, encoding="utf-8") as f:
+            old = f.read()
+    except OSError:
+        old = None
+    if old == rule:
+        return False
+    if rule:
+        os.makedirs(os.path.dirname(BORDER_RULE), exist_ok=True)
+        with open(BORDER_RULE, "w", encoding="utf-8") as f:
+            f.write(rule)
+    else:
+        os.remove(BORDER_RULE)
+    subprocess.run(["udevadm", "control", "--reload-rules"], check=False)
+    return True
+
+
+def border_width(screen_w: int) -> tuple[int, int]:
+    """(white, black outer) border width in pixels, as configgen draws it for controllers.guns.borderssize."""
+    size = "medium"
+    try:
+        with open("/userdata/system/batocera.conf", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("controllers.guns.borderssize="):
+                    size = line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    inner, outer = {"thin": (1, 0), "medium": (2, 0), "big": (2, 1)}.get(size, (2, 0))
+    return max(1, screen_w * inner // 100), screen_w * outer // 100
 
 
 def detect_screen() -> list[int] | None:
@@ -272,10 +317,17 @@ def smoothing_level(f: dict) -> int:
 
 class CameraFrameFilter:
     """The gun's camera sees the screen ~30x/s, but it reports at 250 Hz, extrapolating between frames.
-    Keep only real camera frames (they break the straight-line extrapolation) and smooth them with One Euro."""
+    Keep only real camera frames (they break the straight-line extrapolation) and smooth them with One Euro.
 
-    def __init__(self, min_cutoff=1.0, beta=0.003, prediction_ms=0.0):
-        self.min_cutoff, self.beta, self.prediction_ms = min_cutoff, beta, prediction_ms
+    Jump guard: when the camera loses the screen edge (black or white picture) it reports positions far away
+    in random directions. A frame further than `jump` (output units) from the last good one is held back
+    until the next frame confirms it (lands near it); after MAX_REJECTED frames it is taken anyway, so
+    a real fast flick only lags ~100 ms."""
+
+    MAX_REJECTED = 3
+
+    def __init__(self, min_cutoff=1.0, beta=0.003, prediction_ms=0.0, jump=0.0):
+        self.min_cutoff, self.beta, self.prediction_ms, self.jump = min_cutoff, beta, prediction_ms, jump
         self.reset()
 
     def reset(self):
@@ -284,6 +336,22 @@ class CameraFrameFilter:
         self.count = 0
         self.last_frame_ms = -math.inf
         self.held = (0.0, 0.0)
+        self.good_frames = 0
+        self.pending: tuple[float, float] | None = None
+        self.rejected = 0
+
+    def _accept(self, p: tuple[float, float]) -> bool:
+        ok = (self.jump <= 0 or self.good_frames == 0
+              or math.dist(p, self.held) <= self.jump
+              or (self.pending is not None and math.dist(p, self.pending) <= self.jump / 2)
+              or self.rejected >= self.MAX_REJECTED)
+        if ok:
+            self.good_frames += 1
+            self.pending, self.rejected = None, 0
+        else:
+            self.pending = p
+            self.rejected += 1
+        return ok
 
     def _is_frame(self, rx: int, ry: int, t: float) -> bool:
         if self.count < 2:
@@ -301,7 +369,8 @@ class CameraFrameFilter:
 
     def process(self, rx: int, ry: int, screen: tuple[float, float], t_ms: float) -> tuple[float, float]:
         if self._is_frame(rx, ry, t_ms):
-            self.held = screen
+            if self._accept(screen):
+                self.held = screen
             self.last_frame_ms = t_ms
         self.r2, self.r1 = self.r1, (rx, ry)
         self.count += 1

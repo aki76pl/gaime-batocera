@@ -32,18 +32,9 @@ class Gun:
         self.reload = False
         self.cfg = core.load_config()
         self.w, self.h = self.cfg["screen"]
-        codes = sorted(set(core.BUTTON_CODES.values()))
-        self.ui = evdev.UInput(
-            {
-                ecodes.EV_KEY: codes,
-                ecodes.EV_ABS: [
-                    (ecodes.ABS_X, evdev.AbsInfo(0, 0, self.w - 1, 0, 0, 0)),
-                    (ecodes.ABS_Y, evdev.AbsInfo(0, 0, self.h - 1, 0, 0, 0)),
-                ],
-            },
-            name=VIRTUAL_NAME, vendor=core.VENDOR_ID, product=core.PRODUCT_ID, version=1,
-        )
-        log.info("virtual gun %s (%dx%d) at %s", VIRTUAL_NAME, self.w, self.h, self.ui.device.path)
+        self.borders = bool(self.cfg.get("borders"))
+        self.set_borders()
+        self.ui = self.create_ui()
         self.apply_config()
         self.raw = [5000, 5000]
         self.in_range = False
@@ -52,20 +43,50 @@ class Gun:
         self.held_keys: set[str] = set()     # gun keys currently held (KEY_* names)
         self.combo_since: float | None = None
 
+    def create_ui(self):
+        ui = evdev.UInput(
+            {
+                ecodes.EV_KEY: sorted(set(core.BUTTON_CODES.values())),
+                ecodes.EV_ABS: [
+                    (ecodes.ABS_X, evdev.AbsInfo(0, 0, self.w - 1, 0, 0, 0)),
+                    (ecodes.ABS_Y, evdev.AbsInfo(0, 0, self.h - 1, 0, 0, 0)),
+                ],
+            },
+            name=VIRTUAL_NAME, vendor=core.VENDOR_ID, product=core.PRODUCT_ID, version=1,
+        )
+        log.info("virtual gun %s (%dx%d, borders=%s) at %s", VIRTUAL_NAME, self.w, self.h, self.borders,
+                 ui.device.path)
+        return ui
+
+    def set_borders(self) -> bool:
+        try:
+            return core.set_border_rule(self.borders, VIRTUAL_NAME)
+        except OSError as ex:
+            log.error("cannot write %s: %s", core.BORDER_RULE, ex)
+            return False
+
     def apply_config(self):
         cfg = self.cfg
         if list(cfg["screen"]) != [self.w, self.h]:
             log.warning("screen size changed in config; restart the service to apply it")
+        if bool(cfg.get("borders")) != self.borders:
+            # udev reads the rule only when a device appears: recreate the virtual gun
+            self.borders = bool(cfg.get("borders"))
+            if self.set_borders():
+                self.release_all()
+                self.ui.close()
+                self.ui = self.create_ui()
         f = cfg["filter"]
         self.use_frames = f.get("mode", "frames") == "frames"
-        self.filter = core.CameraFrameFilter(f.get("min_cutoff", 1.0), f.get("beta", 0.003), f.get("prediction_ms", 0.0))
+        self.filter = core.CameraFrameFilter(f.get("min_cutoff", 1.0), f.get("beta", 0.003), f.get("prediction_ms", 0.0),
+                                             f.get("jump_limit", 0.2) * self.w)
         self.mapper = core.Mapper(cfg.get("calibration"), cfg.get("edge"))
         b = cfg["buttons"]
         self.btn = {k: core.BUTTON_CODES.get(str(v)) for k, v in b.items()}
         self.combo = set(cfg.get("calibration_combo") or [])
         self.combo_hold_s = float(cfg.get("calibration_hold_s", 3.0))
-        log.info("config: calibration=%s filter=%s buttons=%s",
-                 (cfg.get("calibration") or {}).get("type"), f, b)
+        log.info("config: calibration=%s filter=%s buttons=%s borders=%s",
+                 (cfg.get("calibration") or {}).get("type"), f, b, self.borders)
 
     def reload_config(self):
         self.cfg = core.load_config()
