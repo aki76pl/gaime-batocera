@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fullscreen calibration for the G'AIM'E lightgun on Batocera (pygame on the labwc Wayland session).
+"""Fullscreen calibration for the G'AIM'E lightgun on Batocera (pygame on labwc Wayland, or Xorg on Batocera 38).
 
 Aim at each target and pull the trigger. 3x3 targets by default (least-squares homography), --points 4 for
 the 4 corners only, --grid 3|4 for the Windows-style inverse-distance grid.
@@ -19,8 +19,14 @@ import sys
 import time
 
 os.environ.setdefault("XDG_RUNTIME_DIR", "/var/run")
-os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
-os.environ.setdefault("SDL_VIDEODRIVER", "wayland")
+if os.path.exists(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("WAYLAND_DISPLAY", "wayland-0"))):
+    # Batocera 41+: labwc (Wayland)
+    os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
+    os.environ.setdefault("SDL_VIDEODRIVER", "wayland")
+else:
+    # older Batocera (e.g. 38 on x86): Xorg + openbox
+    os.environ.setdefault("DISPLAY", ":0")
+    os.environ.setdefault("SDL_VIDEODRIVER", "x11")
 
 import pygame  # noqa: E402
 from evdev import ecodes  # noqa: E402

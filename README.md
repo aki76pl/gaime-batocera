@@ -1,7 +1,9 @@
 # G'AIM'E lightgun for Batocera
 
 Makes the **G'AIM'E** lightgun (Tassei Denki, USB `2E2C:0631`) work as a real lightgun in
-[Batocera](https://batocera.org) (tested on Batocera 43, Raspberry Pi 5, 4K TV).
+[Batocera](https://batocera.org) (tested on Batocera 43, Raspberry Pi 5, 4K TV, and Batocera 38, x86_64 PC,
+1080p). The calibration screen uses Wayland when it is running (Batocera 41+) and falls back to Xorg (`DISPLAY=:0`)
+on older versions.
 
 ## How it works
 
