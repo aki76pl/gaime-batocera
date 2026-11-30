@@ -69,3 +69,7 @@ pull the trigger. On the test screen the blue crosshair follows the gun; `KEY_SP
 Demon `gaime_gun.py` przejmuje pistolet G'AIM'E i tworzy wirtualny pistolet „GAIME Lightgun calibrated”,
 który Batocera sama rozpoznaje jako lightgun. Instalacja: `sh install.sh` na Batocerze. Kalibracja:
 przytrzymaj C przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje.
+
+## License
+
+All rights reserved. Use, copying or sharing requires the author's prior consent, see [LICENSE](LICENSE).
