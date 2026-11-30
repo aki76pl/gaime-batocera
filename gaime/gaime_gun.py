@@ -13,6 +13,7 @@ import logging
 import os
 import select
 import signal
+import subprocess
 import sys
 import time
 
@@ -48,6 +49,8 @@ class Gun:
         self.in_range = False
         self.trigger_code = None  # button sent for the trigger press currently held
         self.pressed: dict[int, int] = {}  # output code -> number of sources holding it
+        self.held_keys: set[str] = set()     # gun keys currently held (KEY_* names)
+        self.combo_since: float | None = None
 
     def apply_config(self):
         cfg = self.cfg
@@ -59,6 +62,8 @@ class Gun:
         self.mapper = core.Mapper(cfg.get("calibration"), cfg.get("edge"))
         b = cfg["buttons"]
         self.btn = {k: core.BUTTON_CODES.get(str(v)) for k, v in b.items()}
+        self.combo = set(cfg.get("calibration_combo") or [])
+        self.combo_hold_s = float(cfg.get("calibration_hold_s", 3.0))
         log.info("config: calibration=%s filter=%s buttons=%s",
                  (cfg.get("calibration") or {}).get("type"), f, b)
 
@@ -120,6 +125,12 @@ class Gun:
                 if isinstance(name, list):
                     name = name[0]
                 self.press(self.btn.get(name), e.value)
+                (self.held_keys.add if e.value else self.held_keys.discard)(name)
+                if self.combo and self.combo <= self.held_keys:
+                    if self.combo_since is None:
+                        self.combo_since = time.monotonic()
+                else:
+                    self.combo_since = None
             elif e.type == ecodes.EV_SYN and e.code == ecodes.SYN_REPORT:
                 self.ui.syn()
 
@@ -128,8 +139,24 @@ class Gun:
             if n:
                 self.ui.write(ecodes.EV_KEY, code, 0)
         self.pressed.clear()
+        self.held_keys.clear()
+        self.combo_since = None
         self.trigger_code = None
         self.ui.syn()
+
+
+def run_calibration(gun):
+    """Hand the gun to the fullscreen calibration tool, then reload the new calibration."""
+    gun.release_all()
+    log.info("calibration combo held: starting calibration")
+    calib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gaime_calibrate.py")
+    try:
+        with open("/userdata/system/logs/gaime-calibrate.log", "a") as out:
+            rc = subprocess.call([sys.executable, calib], stdout=out, stderr=subprocess.STDOUT)
+        log.info("calibration finished (rc=%s)", rc)
+    except OSError as ex:
+        log.error("calibration failed: %s", ex)
+    gun.reload_config()
 
 
 def run():
@@ -148,6 +175,7 @@ def run():
             time.sleep(2)
             continue
         devs = [d for d in (touch, keys) if d is not None]
+        calibrate = False
         try:
             for d in devs:
                 d.grab()
@@ -161,10 +189,13 @@ def run():
                 if gun.reload:
                     gun.reload = False
                     gun.reload_config()
-                r, _, _ = select.select(devs, [], [], 1.0)
+                r, _, _ = select.select(devs, [], [], 0.2 if gun.combo_since else 1.0)
                 for d in r:
                     evs = list(d.read())
                     (gun.on_touch if d is touch else gun.on_keys)(evs)
+                if gun.combo_since and time.monotonic() - gun.combo_since >= gun.combo_hold_s:
+                    calibrate = True
+                    break
         except OSError as ex:  # unplugged
             log.warning("gun lost: %s", ex)
             gun.release_all()
@@ -175,6 +206,8 @@ def run():
                 except OSError:
                     pass
                 d.close()
+        if calibrate:
+            run_calibration(gun)
     gun.release_all()
     gun.ui.close()
     try:

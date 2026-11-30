@@ -55,7 +55,10 @@ Uninstall: `batocera-services disable gaime`, `/userdata/system/services/gaime s
 
 ## Calibrate
 
-Ports → **GAIME Kalibracja** (update the game list first if it is not there). Aim at each red cross and
+Hold **`KEY_B` + `KEY_Q`** on the gun for 3 seconds (works anywhere, the daemon hands the gun over to the
+calibration and reloads it afterwards; change with `"calibration_combo"` / `"calibration_hold_s"` in the
+config, `[]` turns it off), or start Ports → **GAIME Kalibracja** (update the game list first if it is not
+there). Aim at each red cross and
 pull the trigger. On the test screen the blue crosshair follows the gun; `KEY_SPACE` saves,
 `KEY_B` starts over, `KEY_Q` cancels.
 
@@ -65,4 +68,4 @@ pull the trigger. On the test screen the blue crosshair follows the gun; `KEY_SP
 
 Demon `gaime_gun.py` przejmuje pistolet G'AIM'E i tworzy wirtualny pistolet „GAIME Lightgun calibrated”,
 który Batocera sama rozpoznaje jako lightgun. Instalacja: `sh install.sh` na Batocerze. Kalibracja:
-Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje.
+przytrzymaj B + Q przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje.

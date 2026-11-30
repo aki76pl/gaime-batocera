@@ -42,6 +42,9 @@ DEFAULT_CONFIG = {
         "KEY_C": "2",                   # rear-left   -> pedal / aux_a
         "KEY_Q": "right",               # rear-right  -> reload
     },
+    # Hold these gun keys together for calibration_hold_s seconds to start the calibration ([] = off).
+    "calibration_combo": ["KEY_B", "KEY_Q"],
+    "calibration_hold_s": 3.0,
     "filter": {"mode": "frames", "min_cutoff": 1.0, "beta": 0.003, "prediction_ms": 0.0},
     "calibration": None,  # filled by gaime-calibrate
     "edge": {"left": 0, "right": 0, "top": 0, "bottom": 0, "corners": 0, "center": 0},
