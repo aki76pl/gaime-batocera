@@ -1,0 +1,68 @@
+# G'AIM'E lightgun for Batocera
+
+Makes the **G'AIM'E** lightgun (Tassei Denki, USB `2E2C:0631`) work as a real lightgun in
+[Batocera](https://batocera.org) (tested on Batocera 43, Raspberry Pi 5, 4K TV).
+
+## How it works
+
+On Linux the gun shows up as two input devices:
+
+| Interface | Device | What it sends |
+|---|---|---|
+| MI_00 | keyboard | `KEY_SPACE`, `KEY_B`, `KEY_C`, `KEY_Q` (the four side buttons) |
+| MI_01 | single-touch digitizer | `ABS_X`/`ABS_Y` 0..10000, `BTN_TOUCH` = trigger, `BTN_TOOL_PEN` = aiming at the screen |
+
+`gaime_gun.py` grabs both and creates one virtual absolute mouse called **`GAIME Lightgun calibrated`**.
+Batocera's own `/etc/udev/rules.d/99-gun-calibrator.rules` tags every device whose name ends with
+` calibrated` as `ID_INPUT_GUN=1` + `ID_INPUT_MOUSE=1`, so configgen sets the gun up in RetroArch, MAME,
+Flycast, etc. without any extra udev rule.
+
+Pipeline per report: calibration (least-squares homography from 9 points, or 4 points, or a 3x3/4x4
+inverse-distance grid) → camera-frame filter → One Euro smoothing (MinCutoff 1.0, Beta 0.003).
+The gun's camera sees the screen ~30x/s but reports at 250 Hz by extrapolating; the filter keeps only the
+real camera frames, which removes most of the jitter. Ported from the Windows apps GaimePcBridge / GaimeRetroBat.
+
+## Default buttons
+
+| Gun | Batocera gun button | RetroArch default |
+|---|---|---|
+| trigger | `left` | trigger |
+| trigger while aiming off-screen | `right` | offscreen shot / reload |
+| `KEY_SPACE` | `middle` | start |
+| `KEY_B` | `1` | select / coin |
+| `KEY_C` | `2` | aux A / pedal |
+| `KEY_Q` | `right` | reload |
+
+Change them in `/userdata/system/configs/gaime/config.json` (`"buttons"`), then
+`/userdata/system/services/gaime reload`.
+
+## Install
+
+Copy this repository to Batocera (e.g. via the `share` network folder) and run over SSH:
+
+```sh
+sh install.sh
+```
+
+It installs into `/userdata` only (no overlay changes, survives updates):
+
+- `/userdata/system/gaime/` – the daemon and the calibration tool
+- `/userdata/system/services/gaime` – service, enabled with `batocera-services enable gaime`
+- `/userdata/roms/ports/GAIME Kalibracja.sh` – calibration entry in **Ports**
+- config: `/userdata/system/configs/gaime/config.json`, log: `/userdata/system/logs/gaime-gun.log`
+
+Uninstall: `batocera-services disable gaime`, `/userdata/system/services/gaime stop`, then delete the files above.
+
+## Calibrate
+
+Ports → **GAIME Kalibracja** (update the game list first if it is not there). Aim at each red cross and
+pull the trigger. On the test screen the blue crosshair follows the gun; `KEY_SPACE` saves,
+`KEY_B` starts over, `KEY_Q` cancels.
+
+---
+
+## Po polsku (skrót)
+
+Demon `gaime_gun.py` przejmuje pistolet G'AIM'E i tworzy wirtualny pistolet „GAIME Lightgun calibrated”,
+który Batocera sama rozpoznaje jako lightgun. Instalacja: `sh install.sh` na Batocerze. Kalibracja:
+Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje.

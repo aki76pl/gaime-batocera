@@ -1,0 +1,282 @@
+"""Shared code for the G'AIM'E lightgun on Batocera: config, device discovery, calibration math, filters.
+
+Ported from the Windows apps (GaimePcBridge / GaimeRetroBat): PerspectiveTransform, GridCalibrationService,
+CameraFrameFilter and the edge correction from MainWindow.ApplyEdgeCorrection.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import math
+import os
+
+import evdev
+from evdev import ecodes
+
+VENDOR_ID = 0x2E2C
+PRODUCT_ID = 0x0631
+CONFIG_DIR = "/userdata/system/configs/gaime"
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+PID_PATH = "/var/run/gaime-gun.pid"
+RAW_MAX = 10000.0
+
+# Buttons Batocera understands on a gun (configgen/gun.py): left, right, middle, 1..8.
+# RetroArch defaults set by configgen: left=trigger, right=offscreen shot/reload, middle=start, 1=select,
+# 2=aux_a, 3=aux_b, 4=aux_c.
+BUTTON_CODES = {
+    "left": ecodes.BTN_LEFT, "right": ecodes.BTN_RIGHT, "middle": ecodes.BTN_MIDDLE,
+    "1": ecodes.BTN_1, "2": ecodes.BTN_2, "3": ecodes.BTN_3, "4": ecodes.BTN_4,
+    "5": ecodes.BTN_5, "6": ecodes.BTN_6, "7": ecodes.BTN_7, "8": ecodes.BTN_8,
+}
+
+DEFAULT_CONFIG = {
+    # Output range of the virtual gun. Emulators scale it to their own screen, but the filter works in these
+    # units, so keep it close to the real screen resolution (MinCutoff/Beta were tuned in pixels).
+    "screen": [1920, 1080],
+    # Gun key (from the gun's keyboard interface) -> Batocera gun button name (see BUTTON_CODES) or "none".
+    "buttons": {
+        "trigger": "left",
+        "offscreen_trigger": "right",  # trigger pulled while pointing off the screen (reload); "none" = normal shot
+        "KEY_SPACE": "middle",          # front-left  -> start
+        "KEY_B": "1",                   # front-right -> select / coin
+        "KEY_C": "2",                   # rear-left   -> pedal / aux_a
+        "KEY_Q": "right",               # rear-right  -> reload
+    },
+    "filter": {"mode": "frames", "min_cutoff": 1.0, "beta": 0.003, "prediction_ms": 0.0},
+    "calibration": None,  # filled by gaime-calibrate
+    "edge": {"left": 0, "right": 0, "top": 0, "bottom": 0, "corners": 0, "center": 0},
+}
+
+
+def load_config() -> dict:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            user = json.load(f)
+        for key, value in user.items():
+            if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+                cfg[key].update(value)
+            else:
+                cfg[key] = value
+    except FileNotFoundError:
+        cfg["screen"] = detect_screen() or cfg["screen"]
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    if os.path.exists(CONFIG_PATH):
+        os.replace(CONFIG_PATH, CONFIG_PATH + ".bak")
+    os.replace(tmp, CONFIG_PATH)
+
+
+def detect_screen() -> list[int] | None:
+    """Current mode of the first connected DRM output (first line of 'modes' is the preferred one)."""
+    for status in sorted(glob.glob("/sys/class/drm/card*-*/status")):
+        try:
+            with open(status) as f:
+                if f.read().strip() != "connected":
+                    continue
+            with open(os.path.join(os.path.dirname(status), "modes")) as f:
+                w, h = f.readline().strip().split("x")[:2]
+            return [int(w), int(h.rstrip("ip"))]
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def find_gun() -> tuple[evdev.InputDevice | None, evdev.InputDevice | None]:
+    """Returns (touch, keyboard) evdev nodes of the gun. Touch = ABS_X/ABS_Y + BTN_TOUCH, keyboard = KEY_SPACE."""
+    touch = keys = None
+    for path in evdev.list_devices():
+        try:
+            dev = evdev.InputDevice(path)
+        except OSError:
+            continue
+        # skip our own virtual gun (py-evdev-uinput) and anything that is not the real USB gun
+        if (dev.info.vendor != VENDOR_ID or dev.info.product != PRODUCT_ID
+                or dev.info.bustype != ecodes.BUS_USB or (dev.phys or "").startswith("py-evdev-uinput")):
+            dev.close()
+            continue
+        caps = dev.capabilities()
+        if ecodes.EV_ABS in caps and touch is None:
+            touch = dev
+        elif ecodes.KEY_SPACE in caps.get(ecodes.EV_KEY, []) and keys is None:
+            keys = dev
+        else:
+            dev.close()
+    return touch, keys
+
+
+# ---- Calibration ----------------------------------------------------------------------------------
+
+def _solve(a: list[list[float]], b: list[float]) -> list[float] | None:
+    n = len(b)
+    m = [row[:] + [b[i]] for i, row in enumerate(a)]
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(m[r][col]))
+        if abs(m[piv][col]) < 1e-12:
+            return None
+        m[col], m[piv] = m[piv], m[col]
+        for r in range(col + 1, n):
+            f = m[r][col] / m[col][col]
+            for c in range(col, n + 1):
+                m[r][c] -= f * m[col][c]
+    x = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        x[i] = (m[i][n] - sum(m[i][j] * x[j] for j in range(i + 1, n))) / m[i][i]
+    return x
+
+
+def homography(src: list[list[float]], dst: list[list[float]]) -> list[float] | None:
+    """3x3 homography (9 values, h[8]=1) mapping raw src points to normalized dst points.
+    4 points: exact solution. More points: least squares (normal equations)."""
+    rows, rhs = [], []
+    for (sx, sy), (dx, dy) in zip(src, dst):
+        rows.append([sx, sy, 1, 0, 0, 0, -dx * sx, -dx * sy]); rhs.append(dx)
+        rows.append([0, 0, 0, sx, sy, 1, -dy * sx, -dy * sy]); rhs.append(dy)
+    if len(rows) == 8:
+        h = _solve(rows, rhs)
+    else:
+        ata = [[sum(r[i] * r[j] for r in rows) for j in range(8)] for i in range(8)]
+        atb = [sum(r[i] * v for r, v in zip(rows, rhs)) for i in range(8)]
+        h = _solve(ata, atb)
+    return None if h is None else h + [1.0]
+
+
+def apply_homography(h: list[float], x: float, y: float) -> tuple[float, float]:
+    w = h[6] * x + h[7] * y + h[8]
+    if abs(w) < 1e-6:
+        w = 1.0
+    return (h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w
+
+
+def grid_targets(n: int, margin: float) -> list[tuple[float, float]]:
+    """Normalized target positions, row by row, from margin to 1-margin."""
+    return [(margin + (1 - 2 * margin) * c / (n - 1), margin + (1 - 2 * margin) * r / (n - 1))
+            for r in range(n) for c in range(n)]
+
+
+def grid_idw(raw_points: list[list[float]], targets: list[tuple[float, float]], x: float, y: float) -> tuple[float, float]:
+    """GridCalibrationService.Transform: inverse-distance weighting of the 6 nearest calibration points."""
+    cands = []
+    for (rx, ry), (tx, ty) in zip(raw_points, targets):
+        d = math.hypot(x - rx, y - ry)
+        if d < 1:
+            return tx, ty
+        cands.append((d, tx, ty))
+    cands.sort(key=lambda c: c[0])
+    near = cands[:6]
+    tot = sum(1 / (d * d) for d, _, _ in near)
+    return (sum(tx / (d * d) for d, tx, _ in near) / tot, sum(ty / (d * d) for d, _, ty in near) / tot)
+
+
+class Mapper:
+    """Raw gun coordinates (0..10000) -> normalized screen 0..1, using the saved calibration."""
+
+    def __init__(self, cal: dict | None, edge: dict | None = None):
+        self.cal = cal or {}
+        self.edge = edge or {}
+        self.kind = self.cal.get("type")
+        self.h = None
+        if self.kind == "homography":
+            self.h = homography(self.cal["raw"], self.cal["targets"])
+        elif self.kind == "grid":
+            self.targets = [tuple(t) for t in self.cal["targets"]]
+            # the global homography is used outside the grid's hull and as a sanity reference
+            self.h = homography(self.cal["raw"], self.cal["targets"])
+
+    def map(self, x: float, y: float) -> tuple[float, float]:
+        if self.kind == "grid":
+            nx, ny = grid_idw(self.cal["raw"], self.targets, x, y)
+        elif self.h is not None:
+            nx, ny = apply_homography(self.h, x, y)
+        else:  # uncalibrated linear fallback, as on Windows (practical range 100..9900)
+            nx, ny = (x - 100.0) / 9800.0, (y - 100.0) / 9800.0
+        nx, ny = self._edge(nx, ny)
+        return min(max(nx, 0.0), 1.0), min(max(ny, 0.0), 1.0)
+
+    def _edge(self, x: float, y: float) -> tuple[float, float]:
+        s = self.edge
+        if not self.kind or not any(s.get(k, 0) for k in ("left", "right", "top", "bottom", "corners", "center")):
+            return x, y
+        lw, rw = max(0.0, 1 - x * 2), max(0.0, x * 2 - 1)
+        tw, bw = max(0.0, 1 - y * 2), max(0.0, y * 2 - 1)
+        x += lw * s.get("left", 0) / 1000.0 - rw * s.get("right", 0) / 1000.0
+        y += tw * s.get("top", 0) / 1000.0 - bw * s.get("bottom", 0) / 1000.0
+        corner = max(lw, rw) * max(tw, bw)
+        k = 1 + corner * s.get("corners", 0) / 100.0
+        x, y = .5 + (x - .5) * k, .5 + (y - .5) * k
+        center = max(0.0, 1 - math.hypot(x - .5, y - .5) * 2)
+        k = 1 + center * s.get("center", 0) / 100.0
+        return .5 + (x - .5) * k, .5 + (y - .5) * k
+
+
+# ---- Filter ---------------------------------------------------------------------------------------
+
+class _OneEuroAxis:
+    DERIV_CUTOFF = 1.0
+
+    def __init__(self):
+        self.started = False
+        self.value = self.last_ms = self.velocity = 0.0
+
+    @staticmethod
+    def _alpha(cutoff: float, dt: float) -> float:
+        r = 2 * math.pi * cutoff * dt
+        return r / (r + 1)
+
+    def filter(self, v: float, t_ms: float, min_cutoff: float, beta: float) -> float:
+        if not self.started:
+            self.started, self.value, self.last_ms, self.velocity = True, v, t_ms, 0.0
+            return v
+        dt = max(0.001, (t_ms - self.last_ms) / 1000.0)
+        self.last_ms = t_ms
+        self.velocity += self._alpha(self.DERIV_CUTOFF, dt) * ((v - self.value) / dt - self.velocity)
+        cutoff = max(0.01, min_cutoff) + max(0.0, beta) * abs(self.velocity)
+        self.value += self._alpha(cutoff, dt) * (v - self.value)
+        return self.value
+
+
+class CameraFrameFilter:
+    """The gun's camera sees the screen ~30x/s, but it reports at 250 Hz, extrapolating between frames.
+    Keep only real camera frames (they break the straight-line extrapolation) and smooth them with One Euro."""
+
+    def __init__(self, min_cutoff=1.0, beta=0.003, prediction_ms=0.0):
+        self.min_cutoff, self.beta, self.prediction_ms = min_cutoff, beta, prediction_ms
+        self.reset()
+
+    def reset(self):
+        self.x, self.y = _OneEuroAxis(), _OneEuroAxis()
+        self.r1 = self.r2 = (0, 0)
+        self.count = 0
+        self.last_frame_ms = -math.inf
+        self.held = (0.0, 0.0)
+
+    def _is_frame(self, rx: int, ry: int, t: float) -> bool:
+        if self.count < 2:
+            return True
+        since = t - self.last_frame_ms
+        if since < 24:
+            return False
+        if since > 60:
+            return True
+        (x1, y1), (x2, y2) = self.r1, self.r2
+        ddx = (rx - x1) - (x1 - x2)
+        ddy = (ry - y1) - (y1 - y2)
+        prev = abs(x1 - x2) + abs(y1 - y2)
+        return abs(ddx) + abs(ddy) > max(25, 1.5 * prev)
+
+    def process(self, rx: int, ry: int, screen: tuple[float, float], t_ms: float) -> tuple[float, float]:
+        if self._is_frame(rx, ry, t_ms):
+            self.held = screen
+            self.last_frame_ms = t_ms
+        self.r2, self.r1 = self.r1, (rx, ry)
+        self.count += 1
+        x = self.x.filter(self.held[0], t_ms, self.min_cutoff, self.beta)
+        y = self.y.filter(self.held[1], t_ms, self.min_cutoff, self.beta)
+        ahead = min(max(self.prediction_ms, 0), 60) / 1000.0
+        return x + self.x.velocity * ahead, y + self.y.velocity * ahead

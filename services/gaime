@@ -1,0 +1,32 @@
+#!/bin/sh
+# Batocera service: G'AIM'E lightgun daemon. Enable with: batocera-services enable gaime
+DIR=/userdata/system/gaime
+PIDFILE=/var/run/gaime-gun.pid
+LOG=/userdata/system/logs/gaime-gun.log
+
+start() {
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "already running"; return 0
+    fi
+    mkdir -p /userdata/system/logs
+    nohup python3 "$DIR/gaime_gun.py" >>"$LOG" 2>&1 &
+}
+
+stop() {
+    if [ -f "$PIDFILE" ]; then
+        PID=$(cat "$PIDFILE")
+        kill "$PID" 2>/dev/null
+        for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+        kill -9 "$PID" 2>/dev/null
+        rm -f "$PIDFILE"
+    fi
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    reload) [ -f "$PIDFILE" ] && kill -HUP "$(cat "$PIDFILE")" ;;
+    status) [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && echo running || echo stopped ;;
+    *) echo "Usage: $0 {start|stop|restart|reload|status}"; exit 1 ;;
+esac

@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Fullscreen calibration for the G'AIM'E lightgun on Batocera (pygame on the labwc Wayland session).
+
+Aim at each target and pull the trigger. 3x3 targets by default (least-squares homography), --points 4 for
+the 4 corners only, --grid 3|4 for the Windows-style inverse-distance grid.
+Gun buttons: trigger = record point, front-right (B) = back one point, rear-right (Q) = cancel,
+front-left (Space) on the test screen = save, B on the test screen = start over.
+The daemon must be stopped while this runs (it grabs the gun); the ports launcher handles that.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import statistics
+import sys
+import time
+
+os.environ.setdefault("XDG_RUNTIME_DIR", "/var/run")
+os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
+os.environ.setdefault("SDL_VIDEODRIVER", "wayland")
+
+import pygame  # noqa: E402
+from evdev import ecodes  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gaime_core as core  # noqa: E402
+
+MARGIN = 0.10
+SAMPLE_MS = 200
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--points", type=int, choices=(4, 9), default=9)
+    ap.add_argument("--grid", type=int, choices=(3, 4), default=0)
+    ap.add_argument("--timeout", type=float, default=300, help="give up after this many seconds")
+    args = ap.parse_args()
+
+    touch, keys = core.find_gun()
+    if touch is None:
+        print("G'AIM'E not found", file=sys.stderr)
+        return 2
+    devs = [d for d in (touch, keys) if d is not None]
+    for d in devs:
+        d.grab()
+
+    if args.grid:
+        targets = core.grid_targets(args.grid, 0.04)
+    elif args.points == 4:
+        targets = [(MARGIN, MARGIN), (1 - MARGIN, MARGIN), (1 - MARGIN, 1 - MARGIN), (MARGIN, 1 - MARGIN)]
+    else:
+        targets = core.grid_targets(3, MARGIN)
+
+    pygame.init()
+    screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    pygame.mouse.set_visible(False)
+    W, H = screen.get_size()
+    font = pygame.font.Font(None, max(28, H // 22))
+    small = pygame.font.Font(None, max(22, H // 34))
+    clock = pygame.time.Clock()
+
+    cfg = core.load_config()
+    raw = [5000, 5000]
+    # BTN_TOOL_PEN (in range) is a held state: read it now, an event only comes when it changes
+    in_range = ecodes.BTN_TOOL_PEN in touch.active_keys()
+    samples: list[tuple[float, int, int]] = []
+    points: list[tuple[float, float]] = []
+    mapper = None
+    filt = core.CameraFrameFilter(cfg["filter"].get("min_cutoff", 1.0), cfg["filter"].get("beta", 0.003))
+    hits: list[tuple[int, int]] = []
+    message = ""
+    result = None
+    start = time.monotonic()
+
+    def build_cal():
+        if args.grid:
+            return {"type": "grid", "raw": [list(p) for p in points], "targets": [list(t) for t in targets]}
+        return {"type": "homography", "raw": [list(p) for p in points], "targets": [list(t) for t in targets]}
+
+    def crosshair(x, y, color, r=None):
+        r = r or max(18, H // 30)
+        pygame.draw.circle(screen, color, (x, y), r, 3)
+        pygame.draw.line(screen, color, (x - 2 * r, y), (x + 2 * r, y), 3)
+        pygame.draw.line(screen, color, (x, y - 2 * r), (x, y + 2 * r), 3)
+
+    def text(f, s, y, color=(230, 230, 230)):
+        img = f.render(s, True, color)
+        screen.blit(img, img.get_rect(center=(W // 2, y)))
+
+    running = True
+    while running and time.monotonic() - start < args.timeout:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
+                print("exit: pygame", pygame.event.event_name(ev.type), flush=True)
+                running = False
+        now = time.monotonic() * 1000.0
+        trigger = back = cancel = save = False
+        for d in devs:
+            try:
+                for e in d.read():
+                    if e.type == ecodes.EV_ABS and e.code in (ecodes.ABS_X, ecodes.ABS_Y):
+                        raw[e.code] = e.value
+                    elif e.type == ecodes.EV_KEY:
+                        if True:
+                            print(f"key {ecodes.bytype[e.type].get(e.code, e.code)}={e.value} points={len(points)}", flush=True)
+                        if e.code == ecodes.BTN_TOOL_PEN:
+                            in_range = bool(e.value)
+                        elif e.code == ecodes.BTN_TOUCH and e.value == 1:
+                            trigger = True
+                        elif e.code == ecodes.KEY_B and e.value == 1:
+                            back = True
+                        elif e.code == ecodes.KEY_Q and e.value == 1:
+                            cancel = True
+                        elif e.code == ecodes.KEY_SPACE and e.value == 1:
+                            save = True
+                    elif e.type == ecodes.EV_SYN and in_range:
+                        samples.append((now, raw[0], raw[1]))
+            except BlockingIOError:
+                pass
+        samples = [s for s in samples if now - s[0] <= SAMPLE_MS]
+        if cancel:
+            print("exit: Q pressed", flush=True)
+            break
+
+        screen.fill((12, 12, 18))
+        if len(points) < len(targets):
+            i = len(points)
+            if back and points:
+                points.pop(); i -= 1
+            elif trigger:
+                if in_range and len(samples) >= 3:
+                    points.append((statistics.median(s[1] for s in samples), statistics.median(s[2] for s in samples)))
+                    print("point", len(points), points[-1], flush=True)
+                    message = ""
+                    if len(points) == len(targets):
+                        mapper = core.Mapper(build_cal(), cfg.get("edge"))
+                        filt.reset(); hits.clear()
+                else:
+                    message = "Pistolet nie widzi ekranu - podejdz blizej / popraw celowanie"
+            if len(points) < len(targets):
+                for j, (tx, ty) in enumerate(targets):
+                    pygame.draw.circle(screen, (70, 70, 90) if j != len(points) else (0, 0, 0), (int(tx * W), int(ty * H)), 6)
+                tx, ty = targets[len(points)]
+                crosshair(int(tx * W), int(ty * H), (255, 60, 60))
+                text(font, f"Kalibracja G'AIM'E: punkt {len(points) + 1} z {len(targets)}", H // 2 - H // 10)
+                text(small, "Wyceluj w czerwony krzyzyk i nacisnij spust", H // 2 - H // 20)
+                text(small, "B (przod prawy) = cofnij,  Q (tyl prawy) = anuluj", H // 2)
+                text(small, "w zasiegu" if in_range else "POZA EKRANEM", H // 2 + H // 20,
+                     (80, 220, 80) if in_range else (230, 80, 80))
+        else:
+            if back:
+                points.clear(); mapper = None
+                continue
+            if save:
+                result = build_cal()
+                break
+            for tx, ty in targets:
+                crosshair(int(tx * W), int(ty * H), (90, 90, 120), max(10, H // 60))
+            if in_range:
+                nx, ny = mapper.map(raw[0], raw[1])
+                sx, sy = filt.process(raw[0], raw[1], (nx * W, ny * H), now)
+                crosshair(int(sx), int(sy), (60, 220, 255))
+                if trigger:
+                    hits.append((int(sx), int(sy)))
+            else:
+                filt.reset()
+            for hx, hy in hits[-30:]:
+                pygame.draw.circle(screen, (255, 200, 0), (hx, hy), 7)
+            text(font, "Test: celownik powinien byc tam, gdzie celujesz", H // 2 - H // 12)
+            text(small, "Spust = strzal probny,  Space (przod lewy) = ZAPISZ", H // 2 - H // 30)
+            text(small, "B (przod prawy) = od nowa,  Q (tyl prawy) = anuluj", H // 2 + H // 60)
+        if message:
+            text(small, message, H - H // 10, (255, 180, 0))
+        pygame.display.flip()
+        clock.tick(120)
+
+    pygame.quit()
+    for d in devs:
+        try:
+            d.ungrab()
+        except OSError:
+            pass
+    if result is None:
+        print("cancelled, config unchanged")
+        return 1
+    cfg = core.load_config()
+    cfg["calibration"] = result
+    core.save_config(cfg)
+    print("saved", core.CONFIG_PATH, result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
