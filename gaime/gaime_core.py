@@ -46,6 +46,8 @@ DEFAULT_CONFIG = {
     # Names: KEY_SPACE / KEY_B / KEY_C / KEY_Q (side buttons), BTN_TOUCH (trigger).
     "calibration_combo": ["KEY_C"],
     "calibration_hold_s": 3.0,
+    # Smoothing: set as a level 0..10 on the calibration test screen, which writes "level", "mode",
+    # "min_cutoff" and "beta" (see smoothing_params).
     "filter": {"mode": "frames", "min_cutoff": 1.0, "beta": 0.003, "prediction_ms": 0.0},
     "calibration": None,  # filled by gaime-calibrate
     "edge": {"left": 0, "right": 0, "top": 0, "bottom": 0, "corners": 0, "center": 0},
@@ -243,6 +245,29 @@ class _OneEuroAxis:
         cutoff = max(0.01, min_cutoff) + max(0.0, beta) * abs(self.velocity)
         self.value += self._alpha(cutoff, dt) * (v - self.value)
         return self.value
+
+
+SMOOTHING_MAX = 10
+SMOOTHING_DEFAULT = 5  # = MinCutoff 1.0 / Beta 0.003, the values tuned on Windows
+
+
+def smoothing_params(level: int) -> dict:
+    """Smoothing level 0..10 -> filter settings. 0 = raw gun reports (no filter at all), 5 = the Windows
+    defaults, every 2 levels halve MinCutoff and Beta (steadier aim at rest, more lag on fast moves)."""
+    level = int(min(max(level, 0), SMOOTHING_MAX))
+    k = 2 ** ((SMOOTHING_DEFAULT - max(level, 1)) / 2)
+    return {"level": level, "mode": "frames" if level else "raw",
+            "min_cutoff": round(1.0 * k, 4), "beta": round(0.003 * k, 6)}
+
+
+def smoothing_level(f: dict) -> int:
+    """Current level of a 'filter' config section (estimated from MinCutoff when no level was saved)."""
+    if f.get("mode", "frames") != "frames":
+        return 0
+    if "level" in f:
+        return int(min(max(f["level"], 1), SMOOTHING_MAX))
+    est = SMOOTHING_DEFAULT - 2 * math.log2(max(f.get("min_cutoff", 1.0), 1e-3))
+    return int(min(max(round(est), 1), SMOOTHING_MAX))
 
 
 class CameraFrameFilter:

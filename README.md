@@ -18,7 +18,8 @@ Batocera's own `/etc/udev/rules.d/99-gun-calibrator.rules` tags every device who
 Flycast, etc. without any extra udev rule.
 
 Pipeline per report: calibration (least-squares homography from 9 points, or 4 points, or a 3x3/4x4
-inverse-distance grid) → camera-frame filter → One Euro smoothing (MinCutoff 1.0, Beta 0.003).
+inverse-distance grid) → camera-frame filter → One Euro smoothing (level 0..10, default 5 =
+MinCutoff 1.0, Beta 0.003; every 2 levels halve both; 0 = no filter).
 The gun's camera sees the screen ~30x/s but reports at 250 Hz by extrapolating; the filter keeps only the
 real camera frames, which removes most of the jitter. Ported from the Windows apps GaimePcBridge / GaimeRetroBat.
 
@@ -49,6 +50,7 @@ It installs into `/userdata` only (no overlay changes, survives updates):
 - `/userdata/system/gaime/` – the daemon and the calibration tool
 - `/userdata/system/services/gaime` – service, enabled with `batocera-services enable gaime`
 - `/userdata/roms/ports/GAIME Kalibracja.sh` – calibration entry in **Ports**
+- `/userdata/roms/ports/GAIME Wygladzanie.sh` – smoothing entry in **Ports** (test screen without calibrating)
 - config: `/userdata/system/configs/gaime/config.json`, log: `/userdata/system/logs/gaime-gun.log`
 
 Uninstall: `batocera-services disable gaime`, `/userdata/system/services/gaime stop`, then delete the files above.
@@ -60,7 +62,14 @@ calibration and reloads it afterwards; change with `"calibration_combo"` / `"cal
 config, `[]` turns it off), or start Ports → **GAIME Kalibracja** (update the game list first if it is not
 there). Aim at each red cross and
 pull the trigger. On the test screen the blue crosshair follows the gun; `KEY_SPACE` saves,
-`KEY_B` starts over, `KEY_Q` cancels.
+a shot off the screen starts over, `KEY_Q` cancels.
+
+## Smoothing
+
+On the test screen `KEY_C` = more smoothing, `KEY_B` = less (level 0..10, the crosshair changes live),
+`KEY_SPACE` saves it with the calibration. Ports → **GAIME Wygladzanie** opens the same test screen with the
+saved calibration, so only the smoothing changes. More smoothing = steadier aim, but the crosshair lags
+behind fast moves.
 
 ---
 
@@ -68,7 +77,8 @@ pull the trigger. On the test screen the blue crosshair follows the gun; `KEY_SP
 
 Demon `gaime_gun.py` przejmuje pistolet G'AIM'E i tworzy wirtualny pistolet „GAIME Lightgun calibrated”,
 który Batocera sama rozpoznaje jako lightgun. Instalacja: `sh install.sh` na Batocerze. Kalibracja:
-przytrzymaj C przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje.
+przytrzymaj C przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje. Wygładzanie (0–10): na ekranie testowym `C` mocniej,
+`B` słabiej; bez kalibracji: Porty → „GAIME Wygladzanie”.
 
 ## License
 

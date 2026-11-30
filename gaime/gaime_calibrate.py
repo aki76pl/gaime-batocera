@@ -3,8 +3,10 @@
 
 Aim at each target and pull the trigger. 3x3 targets by default (least-squares homography), --points 4 for
 the 4 corners only, --grid 3|4 for the Windows-style inverse-distance grid.
-Gun buttons: trigger = record point, front-right (B) = back one point, rear-right (Q) = cancel,
-front-left (Space) on the test screen = save, B on the test screen = start over.
+Gun buttons: trigger = record point, B = back one point, Q = cancel.
+Test screen: trigger = test shot, C = more smoothing, B = less smoothing (level 0..10, live), Space = save,
+shot off the screen = calibrate again, Q = cancel. --smoothing opens the test screen with the saved
+calibration (only the smoothing level is saved).
 The daemon must be stopped while this runs (it grabs the gun); the ports launcher handles that.
 """
 from __future__ import annotations
@@ -34,6 +36,7 @@ def main():
     ap.add_argument("--points", type=int, choices=(4, 9), default=9)
     ap.add_argument("--grid", type=int, choices=(3, 4), default=0)
     ap.add_argument("--timeout", type=float, default=300, help="give up after this many seconds")
+    ap.add_argument("--smoothing", action="store_true", help="skip calibration, only adjust smoothing")
     args = ap.parse_args()
 
     touch, keys = core.find_gun()
@@ -66,10 +69,26 @@ def main():
     samples: list[tuple[float, int, int]] = []
     points: list[tuple[float, float]] = []
     mapper = None
-    filt = core.CameraFrameFilter(cfg["filter"].get("min_cutoff", 1.0), cfg["filter"].get("beta", 0.003))
+    level = core.smoothing_level(cfg["filter"])
+    prediction_ms = cfg["filter"].get("prediction_ms", 0.0)
+
+    def make_filter():
+        p = core.smoothing_params(level)
+        return core.CameraFrameFilter(p["min_cutoff"], p["beta"], prediction_ms), p["mode"] == "frames"
+
+    filt, use_filter = make_filter()
     hits: list[tuple[int, int]] = []
     message = ""
     result = None
+    saved = False
+    new_calibration = True
+    default_targets = targets
+    if args.smoothing and (cfg.get("calibration") or {}).get("raw"):
+        # start on the test screen with the saved calibration
+        new_calibration = False
+        targets = [tuple(t) for t in cfg["calibration"]["targets"]]
+        points = [tuple(p) for p in cfg["calibration"]["raw"]]
+        mapper = core.Mapper(cfg["calibration"], cfg.get("edge"))
     start = time.monotonic()
 
     def build_cal():
@@ -94,7 +113,7 @@ def main():
                 print("exit: pygame", pygame.event.event_name(ev.type), flush=True)
                 running = False
         now = time.monotonic() * 1000.0
-        trigger = back = cancel = save = False
+        trigger = back = cancel = save = more = False
         for d in devs:
             try:
                 for e in d.read():
@@ -113,6 +132,8 @@ def main():
                             cancel = True
                         elif e.code == ecodes.KEY_SPACE and e.value == 1:
                             save = True
+                        elif e.code == ecodes.KEY_C and e.value == 1:
+                            more = True
                     elif e.type == ecodes.EV_SYN and in_range:
                         samples.append((now, raw[0], raw[1]))
             except BlockingIOError:
@@ -148,17 +169,26 @@ def main():
                 text(small, "w zasiegu" if in_range else "POZA EKRANEM", H // 2 + H // 20,
                      (80, 220, 80) if in_range else (230, 80, 80))
         else:
-            if back:
+            if trigger and not in_range:  # shot off the screen = calibrate again
                 points.clear(); mapper = None
+                targets = default_targets
+                new_calibration = True
                 continue
             if save:
-                result = build_cal()
+                result = build_cal() if new_calibration else None
+                saved = True
                 break
+            if (more and level < core.SMOOTHING_MAX) or (back and level > 0):
+                level += 1 if more else -1
+                filt, use_filter = make_filter()
+                print("smoothing level", level, core.smoothing_params(level), flush=True)
             for tx, ty in targets:
                 crosshair(int(tx * W), int(ty * H), (90, 90, 120), max(10, H // 60))
             if in_range:
                 nx, ny = mapper.map(raw[0], raw[1])
-                sx, sy = filt.process(raw[0], raw[1], (nx * W, ny * H), now)
+                sx, sy = nx * W, ny * H
+                if use_filter:
+                    sx, sy = filt.process(raw[0], raw[1], (sx, sy), now)
                 crosshair(int(sx), int(sy), (60, 220, 255))
                 if trigger:
                     hits.append((int(sx), int(sy)))
@@ -166,9 +196,19 @@ def main():
                 filt.reset()
             for hx, hy in hits[-30:]:
                 pygame.draw.circle(screen, (255, 200, 0), (hx, hy), 7)
+            # smoothing level bar
+            bw, bh = W // 3, max(14, H // 60)
+            bx, by = (W - bw) // 2, H // 2 + H // 7
+            pygame.draw.rect(screen, (60, 60, 80), (bx, by, bw, bh), 2)
+            if level:
+                pygame.draw.rect(screen, (60, 220, 255), (bx + 3, by + 3, (bw - 6) * level // core.SMOOTHING_MAX, bh - 6))
             text(font, "Test: celownik powinien byc tam, gdzie celujesz", H // 2 - H // 12)
-            text(small, "Spust = strzal probny,  Space (przod lewy) = ZAPISZ", H // 2 - H // 30)
-            text(small, "B (przod prawy) = od nowa,  Q (tyl prawy) = anuluj", H // 2 + H // 60)
+            text(small, "Spust = strzal probny,  Space (przod lewy) = ZAPISZ,  Q (tyl prawy) = anuluj",
+                 H // 2 - H // 30)
+            text(small, "Strzal poza ekran = kalibracja od nowa", H // 2 + H // 60)
+            text(font, f"Wygladzanie: {level} / {core.SMOOTHING_MAX}" + ("  (wylaczone)" if not level else ""),
+                 H // 2 + H // 9)
+            text(small, "C (tyl lewy) = mocniej,  B (przod prawy) = slabiej", H // 2 + H // 5)
         if message:
             text(small, message, H - H // 10, (255, 180, 0))
         pygame.display.flip()
@@ -180,13 +220,15 @@ def main():
             d.ungrab()
         except OSError:
             pass
-    if result is None:
+    if not saved:
         print("cancelled, config unchanged")
         return 1
     cfg = core.load_config()
-    cfg["calibration"] = result
+    if result is not None:
+        cfg["calibration"] = result
+    cfg["filter"].update(core.smoothing_params(level))
     core.save_config(cfg)
-    print("saved", core.CONFIG_PATH, result)
+    print("saved", core.CONFIG_PATH, "smoothing", cfg["filter"], "calibration", result or "unchanged")
     return 0
 
 
