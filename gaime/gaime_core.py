@@ -37,10 +37,10 @@ DEFAULT_CONFIG = {
     "buttons": {
         "trigger": "left",
         "offscreen_trigger": "right",  # trigger pulled while pointing off the screen (reload); "none" = normal shot
-        "KEY_SPACE": "middle",          # front-left  -> start
-        "KEY_B": "1",                   # front-right -> select / coin
-        "KEY_C": "2",                   # rear-left   -> pedal / aux_a
-        "KEY_Q": "right",               # rear-right  -> reload
+        "KEY_SPACE": "right",           # front-left  -> reload
+        "KEY_B": "2",                   # front-right -> pedal / cover (aux_a)
+        "KEY_C": "middle",              # rear-left   -> start
+        "KEY_Q": "1",                   # rear-right  -> select / coin
     },
     # Hold these together for calibration_hold_s seconds to start the calibration ([] = off).
     # Names: KEY_SPACE / KEY_B / KEY_C / KEY_Q (side buttons), BTN_TOUCH (trigger).

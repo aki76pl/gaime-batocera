@@ -28,10 +28,10 @@ real camera frames, which removes most of the jitter. Ported from the Windows ap
 |---|---|---|
 | trigger | `left` | trigger |
 | trigger while aiming off-screen | `right` | offscreen shot / reload |
-| `KEY_SPACE` | `middle` | start |
-| `KEY_B` | `1` | select / coin |
-| `KEY_C` | `2` | aux A / pedal |
-| `KEY_Q` | `right` | reload |
+| `KEY_SPACE` (front-left) | `right` | reload |
+| `KEY_B` (front-right) | `2` | aux A / pedal / cover |
+| `KEY_C` (rear-left) | `middle` | start (hold 3 s = calibration) |
+| `KEY_Q` (rear-right) | `1` | select / coin |
 
 Change them in `/userdata/system/configs/gaime/config.json` (`"buttons"`), then
 `/userdata/system/services/gaime reload`.
