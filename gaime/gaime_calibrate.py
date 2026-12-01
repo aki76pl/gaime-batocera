@@ -46,7 +46,7 @@ GRID_MARGIN = 0.08  # the gun clamps up to ~6% from the bottom edge; targets mus
 SAMPLE_MS = 200
 SHOTS = 3  # shots per target
 SHOT_SPREAD = 350  # raw units: a shot further than this from the other shots' median is taken again
-SHOT_GAP_MS = 400  # ignore trigger re-edges (switch flutter) closer than this
+SHOT_GAP_MS = 200  # ignore trigger re-edges (switch flutter) closer than this
 LOOKBACK_STEPS = (0, 30, 60, 100)  # ms, shot at the lookback box cycles through these
 FIT_OUTLIER_PX = 0.03  # a target whose fit residual exceeds max(this * screen width, 3 x median) is shot again
 
@@ -232,7 +232,8 @@ def main():
             elif back and points and None not in points:
                 points.pop(); i -= 1; message = ""
             elif trigger and now - last_shot < SHOT_GAP_MS:
-                pass
+                print("shot ignored: too fast", flush=True)
+                message = "Za szybko - odczekaj chwile miedzy strzalami"
             elif trigger:
                 last_shot = now
                 clamp = cfg.get("raw_clamp")

@@ -116,6 +116,7 @@ The version is in `gaime/gaime_core.py` (`VERSION`), in the log on every daemon 
 
 | Version | Date | What changed |
 |---|---|---|
+| 2.3 | 2026-12-01 | Calibration: 200 ms between shots (was 400), a shot that comes too fast says so on screen |
 | 2.2 | 2026-12-01 | Shot lookback (0/30/60/100 ms) set per player on the test screen; test shots use it |
 | 2.1 | 2026-12-01 | Calibration: 3 shots per target, shots on the 99/9900 clamp refused, outlier shots and targets taken again, 400 ms between shots, `--grid` margin 8% |
 | 2.0 | 2026-12-01 | Two guns (player per USB port, own calibration), shot uses the aim from before the trigger pull, 99/9900 clamp = off-screen, optional gun trigger mode |
