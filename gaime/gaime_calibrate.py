@@ -3,7 +3,10 @@
 
 Aim at each target and pull the trigger. 3x3 targets by default (least-squares homography), --points 4 for
 the 4 corners only, --grid 3|4 for the Windows-style inverse-distance grid.
-Gun buttons: trigger = record point, B = back one point, Q = cancel.
+Gun buttons: trigger = record a shot (3 per target), B = back one shot, Q = cancel. A shot on the gun's clamp
+limits (too close to the screen edge) is refused, and a shot far from the other two at the same target is
+dropped and taken again. Each target uses the per-axis median of its shots. After the last target a
+least-squares fit through all targets sends one target that does not fit the others back to be shot again.
 Test screen: trigger = test shot, C = more smoothing, B = less smoothing (level 0..10, live), Space = save,
 shot at the "white border" box = border on/off (shown here, drawn by Batocera in games), shot off the
 screen = calibrate again, Q = cancel. --smoothing opens the test screen with the saved calibration
@@ -15,6 +18,7 @@ The daemon must be stopped while this runs (it grabs the gun); the ports launche
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import statistics
 import sys
@@ -37,7 +41,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gaime_core as core  # noqa: E402
 
 MARGIN = 0.10
+GRID_MARGIN = 0.08  # the gun clamps up to ~6% from the bottom edge; targets must stay clear of it
 SAMPLE_MS = 200
+SHOTS = 3  # shots per target
+SHOT_SPREAD = 350  # raw units: a shot further than this from the other shots' median is taken again
+SHOT_GAP_MS = 400  # ignore trigger re-edges (switch flutter) closer than this
+FIT_OUTLIER_PX = 0.03  # a target whose fit residual exceeds max(this * screen width, 3 x median) is shot again
 
 
 def main():
@@ -64,7 +73,7 @@ def main():
             d and d.grab()
 
     if args.grid:
-        targets = core.grid_targets(args.grid, 0.04)
+        targets = core.grid_targets(args.grid, GRID_MARGIN)
     elif args.points == 4:
         targets = [(MARGIN, MARGIN), (1 - MARGIN, MARGIN), (1 - MARGIN, 1 - MARGIN), (MARGIN, 1 - MARGIN)]
     else:
@@ -96,6 +105,34 @@ def main():
     in_range = ecodes.BTN_TOOL_PEN in touch.active_keys()
     samples: list[tuple[float, int, int]] = []
     points: list[tuple[float, float]] = []
+    shots: list[tuple[float, float]] = []  # shots at the current target
+    redone: set[int] = set()  # targets already shot again after the fit check
+    last_shot = 0.0
+
+    def current():
+        """Index of the target to shoot next (a target sent back by the fit check comes first)."""
+        return points.index(None) if None in points else len(points)
+
+    def complete():
+        return len(points) == len(targets) and None not in points
+
+    def fit_outlier():
+        """Least-squares homography through all targets; the worst target if it does not fit the others."""
+        if args.grid or len(points) < 6:
+            return None
+        h = core.homography([list(p) for p in points], [list(t) for t in targets])
+        if h is None:
+            return None
+        res = []
+        for (rx, ry), (tx, ty) in zip(points, targets):
+            nx, ny = core.apply_homography(h, rx, ry)
+            res.append(math.hypot((nx - tx) * W, (ny - ty) * H))
+        print("fit residuals px", [round(r) for r in res], flush=True)
+        worst = max(range(len(res)), key=res.__getitem__)
+        if res[worst] > max(FIT_OUTLIER_PX * W, 3 * statistics.median(res)) and worst not in redone:
+            return worst
+        return None
+
     mapper = None
     level = core.smoothing_level(cfg["filter"])
     prediction_ms = cfg["filter"].get("prediction_ms", 0.0)
@@ -182,35 +219,68 @@ def main():
 
         screen.fill((12, 12, 18))
         draw_border()  # calibrate and test with the same picture edge the gun will see in games
-        if len(points) < len(targets):
-            i = len(points)
-            if back and points:
-                points.pop(); i -= 1
+        if not complete():
+            i = current()
+            if back and shots:
+                shots.pop(); message = ""
+            elif back and points and None not in points:
+                points.pop(); i -= 1; message = ""
+            elif trigger and now - last_shot < SHOT_GAP_MS:
+                pass
             elif trigger:
-                if in_range and len(samples) >= 3:
-                    points.append((statistics.median(s[1] for s in samples), statistics.median(s[2] for s in samples)))
-                    print("point", len(points), points[-1], flush=True)
-                    message = ""
-                    if len(points) == len(targets):
-                        mapper = core.Mapper(build_cal(), cfg.get("edge"))
-                        filt.reset(); hits.clear()
-                else:
+                last_shot = now
+                clamp = cfg.get("raw_clamp")
+                if not in_range or len(samples) < 3:
                     message = "Pistolet nie widzi ekranu - podejdz blizej / popraw celowanie"
-            if len(points) < len(targets):
+                elif any(core.raw_clamped(s[1:], clamp) for s in samples):
+                    print("shot refused: clamped", raw, flush=True)
+                    message = "Pistolet nie siega tego miejsca (za blisko krawedzi) - odsun sie / strzel jeszcze raz"
+                else:
+                    shot = (statistics.median(s[1] for s in samples), statistics.median(s[2] for s in samples))
+                    shots.append(shot)
+                    message = ""
+                    print("shot", i + 1, len(shots), shot, flush=True)
+                    if len(shots) == SHOTS:
+                        # drop the shot furthest from the others if it is off by more than SHOT_SPREAD
+                        mx = statistics.median(s[0] for s in shots); my = statistics.median(s[1] for s in shots)
+                        far = max(shots, key=lambda s: math.hypot(s[0] - mx, s[1] - my))
+                        if math.hypot(far[0] - mx, far[1] - my) > SHOT_SPREAD:
+                            shots.remove(far)
+                            print("shot dropped (outlier)", far, flush=True)
+                            message = "Jeden strzal odstawal od pozostalych - strzel jeszcze raz w ten sam punkt"
+                        else:
+                            if i < len(points):
+                                points[i] = (mx, my)
+                            else:
+                                points.append((mx, my))
+                            print("point", i + 1, points[i], "from", shots, flush=True)
+                            shots.clear()
+                            if complete():
+                                bad = fit_outlier()
+                                if bad is not None:
+                                    print("point", bad + 1, "does not fit the others, shoot it again", flush=True)
+                                    points[bad] = None; redone.add(bad)
+                                    message = f"Punkt {bad + 1} nie pasuje do pozostalych - strzel w niego jeszcze raz"
+                                else:
+                                    mapper = core.Mapper(build_cal(), cfg.get("edge"))
+                                    filt.reset(); hits.clear()
+            if not complete():
+                i = current()
                 for j, (tx, ty) in enumerate(targets):
-                    pygame.draw.circle(screen, (70, 70, 90) if j != len(points) else (0, 0, 0), (int(tx * W), int(ty * H)), 6)
-                tx, ty = targets[len(points)]
+                    pygame.draw.circle(screen, (70, 70, 90) if j != i else (0, 0, 0), (int(tx * W), int(ty * H)), 6)
+                tx, ty = targets[i]
                 crosshair(int(tx * W), int(ty * H), (255, 60, 60))
-                text(font, f"Kalibracja G'AIM'E, gracz {player}: punkt {len(points) + 1} z {len(targets)}",
+                text(font, f"Kalibracja G'AIM'E, gracz {player}: punkt {i + 1} z {len(targets)}",
                      H // 2 - H // 10)
-                text(small, "Wyceluj w czerwony krzyzyk i nacisnij spust", H // 2 - H // 20)
-                text(small, "B (przod prawy) = cofnij,  Q (tyl prawy) = anuluj", H // 2)
+                text(small, f"Wyceluj w czerwony krzyzyk i strzel {SHOTS} razy  (strzal {len(shots) + 1} z {SHOTS})",
+                     H // 2 - H // 20)
+                text(small, "B (przod prawy) = cofnij strzal,  Q (tyl prawy) = anuluj", H // 2)
                 text(small, f"wersja {core.VERSION}", H - H // 30, (110, 110, 130))
                 text(small, "w zasiegu" if in_range else "POZA EKRANEM", H // 2 + H // 20,
                      (80, 220, 80) if in_range else (230, 80, 80))
         else:
             if trigger and (not in_range or core.raw_clamped(raw, cfg.get("raw_clamp"))):  # shot off the screen = calibrate again
-                points.clear(); mapper = None
+                points.clear(); shots.clear(); redone.clear(); mapper = None
                 targets = default_targets
                 new_calibration = True
                 continue

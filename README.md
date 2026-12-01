@@ -77,7 +77,10 @@ Hold **`KEY_C`** on the gun for 3 seconds (works anywhere, the daemon hands the 
 calibration and reloads it afterwards; change with `"calibration_combo"` / `"calibration_hold_s"` in the
 config, `[]` turns it off), or start Ports → **GAIME Kalibracja** (update the game list first if it is not
 there). Aim at each red cross and
-pull the trigger. On the test screen the blue crosshair follows the gun; `KEY_SPACE` saves,
+pull the trigger 3 times. A shot the gun reports on its 99/9900 clamp (too close to the edge) is refused, and a
+shot far from the other two is dropped and taken again; each target uses the median of its 3 shots, so one shaky
+pull does not spoil the fit. After the last target, a target that does not fit the others is shot again (once).
+`KEY_B` undoes the last shot. On the test screen the blue crosshair follows the gun; `KEY_SPACE` saves,
 a shot off the screen starts over, `KEY_Q` cancels.
 
 ## Smoothing
@@ -111,6 +114,7 @@ The version is in `gaime/gaime_core.py` (`VERSION`), in the log on every daemon 
 
 | Version | Date | What changed |
 |---|---|---|
+| 2.1 | 2026-12-01 | Calibration: 3 shots per target, shots on the 99/9900 clamp refused, outlier shots and targets taken again, 400 ms between shots, `--grid` margin 8% |
 | 2.0 | 2026-12-01 | Two guns (player per USB port, own calibration), shot uses the aim from before the trigger pull, 99/9900 clamp = off-screen, optional gun trigger mode |
 | 1.4 | 2026-11-30 | Calibration screen on Batocera 38 (Xorg) |
 | 1.3 | 2026-11-30 | White lightgun border in games, jump guard |
@@ -124,7 +128,7 @@ The version is in `gaime/gaime_core.py` (`VERSION`), in the log on every daemon 
 
 Demon `gaime_gun.py` przejmuje pistolet G'AIM'E i tworzy wirtualny pistolet „GAIME Lightgun calibrated”,
 który Batocera sama rozpoznaje jako lightgun. Instalacja: `sh install.sh` na Batocerze. Kalibracja:
-przytrzymaj C przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje. Wygładzanie (0–10): na ekranie testowym `C` mocniej,
+przytrzymaj C przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i strzel 3 razy w każdy, na ekranie testowym `Space` zapisuje. Wygładzanie (0–10): na ekranie testowym `C` mocniej,
 `B` słabiej; bez kalibracji: Porty → „GAIME Wygladzanie”. Biała ramka w grach: strzel w pole „Biala ramka
 w grach” na ekranie testowym. Filtr skoków odrzuca nagłe przeskoki celownika na czarnym lub białym obrazie.
 Strzał trafia tam, gdzie celowałeś tuż przed pociągnięciem spustu. Dwa pistolety: gracz 1 i 2 są przypisani do
