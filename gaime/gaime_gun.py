@@ -374,6 +374,7 @@ class Daemon:
 
 def run():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.info("G'AIM'E lightgun daemon v%s", core.VERSION)
     with open(core.PID_PATH, "w") as f:
         f.write(str(os.getpid()))
     daemon = Daemon()

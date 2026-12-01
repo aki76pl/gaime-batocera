@@ -104,6 +104,20 @@ writes `/run/udev/rules.d/99-gaime-borders.rules` (tmpfs, rewritten on every sta
 gun with `ID_INPUT_GUN_NEED_BORDERS=1` like Batocera's Sinden rule, and configgen draws its border in games
 (size: Batocera's gun border size setting). Not in the Batocera menu.
 
+## Versions
+
+The version is in `gaime/gaime_core.py` (`VERSION`), in the log on every daemon start
+(`G'AIM'E lightgun daemon vX.Y`) and on the calibration screen. Each version has a git tag `vX.Y`.
+
+| Version | Date | What changed |
+|---|---|---|
+| 2.0 | 2026-12-01 | Two guns (player per USB port, own calibration), shot uses the aim from before the trigger pull, 99/9900 clamp = off-screen, optional gun trigger mode |
+| 1.4 | 2026-11-30 | Calibration screen on Batocera 38 (Xorg) |
+| 1.3 | 2026-11-30 | White lightgun border in games, jump guard |
+| 1.2 | 2026-11-30 | Smoothing level 0–10 on the test screen |
+| 1.1 | 2026-11-30 | Hold C for 3 s to calibrate, new button layout, license |
+| 1.0 | 2026-11-30 | First version: daemon and calibration |
+
 ---
 
 ## Po polsku (skrót)

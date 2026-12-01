@@ -15,6 +15,8 @@ import subprocess
 import evdev
 from evdev import ecodes
 
+VERSION = "2.0"  # see "Versions" in README.md
+
 VENDOR_ID = 0x2E2C
 PRODUCT_ID = 0x0631
 CONFIG_DIR = "/userdata/system/configs/gaime"

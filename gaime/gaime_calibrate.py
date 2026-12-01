@@ -205,6 +205,7 @@ def main():
                      H // 2 - H // 10)
                 text(small, "Wyceluj w czerwony krzyzyk i nacisnij spust", H // 2 - H // 20)
                 text(small, "B (przod prawy) = cofnij,  Q (tyl prawy) = anuluj", H // 2)
+                text(small, f"wersja {core.VERSION}", H - H // 30, (110, 110, 130))
                 text(small, "w zasiegu" if in_range else "POZA EKRANEM", H // 2 + H // 20,
                      (80, 220, 80) if in_range else (230, 80, 80))
         else:
