@@ -9,6 +9,7 @@ import glob
 import json
 import math
 import os
+import select
 import subprocess
 
 import evdev
@@ -54,6 +55,15 @@ DEFAULT_CONFIG = {
     # White border around games (Batocera's lightgun border, like for Sinden guns): helps the gun's camera
     # find the screen edge in dark/bright scenes. Set on the calibration test screen.
     "borders": False,
+    # Pulling the trigger shakes the gun: a shot uses the aim from trigger_lookback_ms before the pull and the
+    # crosshair stays there for trigger_hold_ms (0 / 0 = off).
+    "trigger_lookback_ms": 60,
+    "trigger_hold_ms": 80,
+    # The gun clamps its output to 99..9900: a report at/beyond these values means it lost the screen, so it is
+    # treated as off-screen (no move, trigger = offscreen_trigger). [] = off.
+    "raw_clamp": [99, 9900],
+    # Trigger mode set in the gun over its HID config interface: "single", "auto" (autofire) or null = leave it.
+    "gun_mode": None,
     "calibration": None,  # filled by gaime-calibrate
     "edge": {"left": 0, "right": 0, "top": 0, "bottom": 0, "corners": 0, "center": 0},
 }
@@ -87,9 +97,10 @@ def save_config(cfg: dict) -> None:
 BORDER_RULE = "/run/udev/rules.d/99-gaime-borders.rules"  # tmpfs: rewritten by the daemon on every start
 
 
-def set_border_rule(enabled: bool, device_name: str) -> bool:
+def set_border_rule(enabled: bool, device_name: str = "GAIME Lightgun*calibrated") -> bool:
     """Tag the virtual gun with ID_INPUT_GUN_NEED_BORDERS=1 (what Batocera's Sinden rule does), so configgen
-    draws its white lightgun border in games. Takes effect for devices created after this call.
+    draws its white lightgun border in games (device_name is a udev glob: all virtual guns). Takes effect for
+    devices created after this call.
     Returns True when the rule changed."""
     rule = (f'SUBSYSTEM=="input", ATTRS{{name}}=="{device_name}", ENV{{ID_INPUT_GUN_NEED_BORDERS}}="1"\n'
             if enabled else None)
@@ -139,27 +150,166 @@ def detect_screen() -> list[int] | None:
     return None
 
 
-def find_gun() -> tuple[evdev.InputDevice | None, evdev.InputDevice | None]:
-    """Returns (touch, keyboard) evdev nodes of the gun. Touch = ABS_X/ABS_Y + BTN_TOUCH, keyboard = KEY_SPACE."""
-    touch = keys = None
+def raw_clamped(raw, clamp) -> bool:
+    """True if a raw gun report sits on the gun's own clamp limits (= it lost the screen)."""
+    if not clamp:
+        return False
+    lo, hi = clamp
+    return any(v <= lo or v >= hi for v in raw)
+
+
+# ---- Gun config interface (USB interface 2, HID vendor page 0xFF00, 64-byte reports) -----------------
+# Protocol from github.com/mattkanwisher/gaime_mods (FINDINGS.md §6): byte 0 function (5 = system cmd),
+# byte 1 data length, byte 2 sub-function (5 = gun mode), bytes 3-5 zero, payload, Modbus CRC-16 LE.
+GUN_MODES = {"single": 0, "auto": 1}
+
+
+def modbus_crc16(data: bytes) -> int:
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+
+def gun_mode_packet(mode: str) -> bytes:
+    body = bytes([5, 1, 5, 0, 0, 0, GUN_MODES[mode]])
+    return (body + modbus_crc16(body).to_bytes(2, "little")).ljust(64, b"\0")
+
+
+def find_config_hidraw(port: str | None = None) -> str | None:
+    """/dev/hidrawN of the gun's config interface (USB interface 2), on the given USB port (see usb_port)."""
+    base = "/sys/class/hidraw"
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        dev = os.path.join(base, name, "device")
+        if port and os.path.basename(os.path.realpath(os.path.join(dev, "..", ".."))) != port:
+            continue
+        try:
+            with open(os.path.join(dev, "uevent")) as f:
+                if f"{VENDOR_ID:08X}:{PRODUCT_ID:08X}" not in f.read().upper():
+                    continue
+            with open(os.path.join(dev, "..", "bInterfaceNumber")) as f:
+                if int(f.read().strip(), 16) == 2:
+                    return "/dev/" + name
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def set_gun_mode(mode: str, port: str | None = None) -> str:
+    """Sends the trigger mode to the gun; returns a short result for the log."""
+    path = find_config_hidraw(port)
+    if path is None:
+        return "config interface not found"
+    fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        os.write(fd, b"\0" + gun_mode_packet(mode))  # report ID 0 + 64 bytes
+        r, _, _ = select.select([fd], [], [], 0.5)
+        if not r:
+            return f"sent to {path}, no reply"
+        reply = os.read(fd, 64)
+        ok = len(reply) >= 9 and reply[0] == 5 and reply[2] == 5 and \
+            modbus_crc16(reply[:7]) == int.from_bytes(reply[7:9], "little")
+        return f"{path}: {'ok' if ok else 'bad reply ' + reply[:9].hex(' ')}"
+    finally:
+        os.close(fd)
+
+
+def usb_port(dev: evdev.InputDevice) -> str:
+    """Linux USB topology name of the gun an evdev node belongs to (e.g. "1-2"): stable per physical port."""
+    name = os.path.basename(dev.path)
+    usb = os.path.realpath(f"/sys/class/input/{name}/device/device/../..")
+    return os.path.basename(usb) if os.path.isdir(usb) else (dev.phys or dev.path).rsplit("/input", 1)[0]
+
+
+def find_guns() -> list[tuple[str, evdev.InputDevice, evdev.InputDevice | None]]:
+    """All connected guns as (usb_port, touch, keyboard), sorted by port.
+    Touch = ABS_X/ABS_Y + BTN_TOUCH, keyboard = KEY_SPACE; the two nodes of one gun share the USB port."""
+    groups: dict[str, list] = {}
     for path in evdev.list_devices():
         try:
             dev = evdev.InputDevice(path)
         except OSError:
             continue
-        # skip our own virtual gun (py-evdev-uinput) and anything that is not the real USB gun
+        # skip our own virtual guns (py-evdev-uinput) and anything that is not a real USB gun
         if (dev.info.vendor != VENDOR_ID or dev.info.product != PRODUCT_ID
                 or dev.info.bustype != ecodes.BUS_USB or (dev.phys or "").startswith("py-evdev-uinput")):
             dev.close()
             continue
+        g = groups.setdefault(usb_port(dev), [None, None])
         caps = dev.capabilities()
-        if ecodes.EV_ABS in caps and touch is None:
-            touch = dev
-        elif ecodes.KEY_SPACE in caps.get(ecodes.EV_KEY, []) and keys is None:
-            keys = dev
+        if ecodes.EV_ABS in caps and g[0] is None:
+            g[0] = dev
+        elif ecodes.KEY_SPACE in caps.get(ecodes.EV_KEY, []) and g[1] is None:
+            g[1] = dev
         else:
             dev.close()
-    return touch, keys
+    guns = []
+    for port, (touch, keys) in sorted(groups.items()):
+        if touch is None:
+            if keys:
+                keys.close()
+            continue
+        guns.append((port, touch, keys))
+    return guns
+
+
+def find_gun() -> tuple[evdev.InputDevice | None, evdev.InputDevice | None]:
+    """(touch, keyboard) of the first gun."""
+    guns = find_guns()
+    for _, t, k in guns[1:]:
+        t.close()
+        if k:
+            k.close()
+    return (guns[0][1], guns[0][2]) if guns else (None, None)
+
+
+# ---- Players (two guns) ---------------------------------------------------------------------------
+# config "players" maps a USB port to a player number. Player 1 uses the top-level settings; player N keeps
+# its own calibration/smoothing/edge in config "playerN" (missing keys fall back to player 1).
+PLAYER_KEYS = ("calibration", "filter", "edge")
+
+
+def virtual_name(player: int) -> str:
+    # Batocera's 99-gun-calibrator.rules tags devices whose name ends with " calibrated" as lightguns
+    return "GAIME Lightgun calibrated" if player == 1 else f"GAIME Lightgun P{player} calibrated"
+
+
+def assign_players(cfg: dict, ports: list[str]) -> tuple[dict, bool]:
+    """Player number per connected port; a new port gets the lowest number no connected gun uses."""
+    players = dict(cfg.get("players") or {})
+    changed = False
+    for port in ports:
+        if port in players:
+            continue
+        used = {players[p] for p in ports if p in players}
+        n = 1
+        while n in used:
+            n += 1
+        for p in [p for p, v in players.items() if v == n]:
+            del players[p]  # that port is not connected: its number goes to this gun
+        players[port] = n
+        changed = True
+    return players, changed
+
+
+def player_config(cfg: dict, player: int) -> dict:
+    if player == 1:
+        return cfg
+    c = dict(cfg)
+    over = cfg.get(f"player{player}") or {}
+    for k in PLAYER_KEYS:
+        if k in over:
+            c[k] = {**cfg[k], **over[k]} if isinstance(cfg.get(k), dict) and isinstance(over[k], dict) else over[k]
+    return c
+
+
+def store_player(cfg: dict, player: int, key: str, value) -> None:
+    if player == 1:
+        cfg[key] = value
+    else:
+        cfg.setdefault(f"player{player}", {})[key] = value
 
 
 # ---- Calibration ----------------------------------------------------------------------------------

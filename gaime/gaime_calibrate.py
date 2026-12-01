@@ -8,6 +8,8 @@ Test screen: trigger = test shot, C = more smoothing, B = less smoothing (level 
 shot at the "white border" box = border on/off (shown here, drawn by Batocera in games), shot off the
 screen = calibrate again, Q = cancel. --smoothing opens the test screen with the saved calibration
 (then only smoothing and border are saved).
+Two guns: --port/--player pick one (the daemon passes them); without them, with two guns connected, the
+first gun that pulls the trigger is calibrated. Calibration and smoothing are saved per player.
 The daemon must be stopped while this runs (it grabs the gun); the ports launcher handles that.
 """
 from __future__ import annotations
@@ -44,15 +46,22 @@ def main():
     ap.add_argument("--grid", type=int, choices=(3, 4), default=0)
     ap.add_argument("--timeout", type=float, default=300, help="give up after this many seconds")
     ap.add_argument("--smoothing", action="store_true", help="skip calibration, only adjust smoothing")
+    ap.add_argument("--port", help="USB port of the gun to calibrate (e.g. 1-2)")
+    ap.add_argument("--player", type=int, help="player number of that gun")
     args = ap.parse_args()
 
-    touch, keys = core.find_gun()
-    if touch is None:
+    guns = core.find_guns()
+    if args.port:
+        for g in [g for g in guns if g[0] != args.port]:
+            for d in g[1:]:
+                d and d.close()
+        guns = [g for g in guns if g[0] == args.port]
+    if not guns:
         print("G'AIM'E not found", file=sys.stderr)
         return 2
-    devs = [d for d in (touch, keys) if d is not None]
-    for d in devs:
-        d.grab()
+    for g in guns:
+        for d in g[1:]:
+            d and d.grab()
 
     if args.grid:
         targets = core.grid_targets(args.grid, 0.04)
@@ -69,7 +78,19 @@ def main():
     small = pygame.font.Font(None, max(22, H // 34))
     clock = pygame.time.Clock()
 
-    cfg = core.load_config()
+    cfg_all = core.load_config()
+    if len(guns) > 1:
+        guns = choose_gun(guns, screen, font, small, clock, W, H, args.timeout)
+        if not guns:
+            pygame.quit()
+            print("cancelled, no gun chosen")
+            return 1
+    port, touch, keys = guns[0]
+    devs = [d for d in (touch, keys) if d is not None]
+    players, players_changed = core.assign_players(cfg_all, [port])
+    player = args.player or players[port]
+    print(f"calibrating player {player} (USB port {port})", flush=True)
+    cfg = core.player_config(cfg_all, player)
     raw = [5000, 5000]
     # BTN_TOOL_PEN (in range) is a held state: read it now, an event only comes when it changes
     in_range = ecodes.BTN_TOOL_PEN in touch.active_keys()
@@ -180,13 +201,14 @@ def main():
                     pygame.draw.circle(screen, (70, 70, 90) if j != len(points) else (0, 0, 0), (int(tx * W), int(ty * H)), 6)
                 tx, ty = targets[len(points)]
                 crosshair(int(tx * W), int(ty * H), (255, 60, 60))
-                text(font, f"Kalibracja G'AIM'E: punkt {len(points) + 1} z {len(targets)}", H // 2 - H // 10)
+                text(font, f"Kalibracja G'AIM'E, gracz {player}: punkt {len(points) + 1} z {len(targets)}",
+                     H // 2 - H // 10)
                 text(small, "Wyceluj w czerwony krzyzyk i nacisnij spust", H // 2 - H // 20)
                 text(small, "B (przod prawy) = cofnij,  Q (tyl prawy) = anuluj", H // 2)
                 text(small, "w zasiegu" if in_range else "POZA EKRANEM", H // 2 + H // 20,
                      (80, 220, 80) if in_range else (230, 80, 80))
         else:
-            if trigger and not in_range:  # shot off the screen = calibrate again
+            if trigger and (not in_range or core.raw_clamped(raw, cfg.get("raw_clamp"))):  # shot off the screen = calibrate again
                 points.clear(); mapper = None
                 targets = default_targets
                 new_calibration = True
@@ -229,7 +251,7 @@ def main():
             pygame.draw.rect(screen, (60, 60, 80), (bx, by, bw, bh), 2)
             if level:
                 pygame.draw.rect(screen, (60, 220, 255), (bx + 3, by + 3, (bw - 6) * level // core.SMOOTHING_MAX, bh - 6))
-            text(font, "Test: celownik powinien byc tam, gdzie celujesz", H // 2 - H // 12)
+            text(font, f"Test (gracz {player}): celownik powinien byc tam, gdzie celujesz", H // 2 - H // 12)
             text(small, "Spust = strzal probny,  Space (przod lewy) = ZAPISZ,  Q (tyl prawy) = anuluj",
                  H // 2 - H // 30)
             text(small, "Strzal poza ekran = kalibracja od nowa", H // 2 + H // 60)
@@ -252,13 +274,65 @@ def main():
         return 1
     cfg = core.load_config()
     if result is not None:
-        cfg["calibration"] = result
-    cfg["filter"].update(core.smoothing_params(level))
+        core.store_player(cfg, player, "calibration", result)
+    f = dict(core.player_config(cfg, player)["filter"])
+    f.update(core.smoothing_params(level))
+    core.store_player(cfg, player, "filter", f)
     cfg["borders"] = borders
+    if players_changed:
+        cfg["players"] = {**(cfg.get("players") or {}), port: player}
     core.save_config(cfg)
-    print("saved", core.CONFIG_PATH, "smoothing", cfg["filter"], "borders", borders,
+    print("saved", core.CONFIG_PATH, "player", player, "smoothing", f, "borders", borders,
           "calibration", result or "unchanged")
     return 0
+
+
+def choose_gun(guns, screen, font, small, clock, W, H, timeout):
+    """Two guns connected: the first one that pulls the trigger is calibrated, the others are released."""
+    start = time.monotonic()
+    chosen = None
+    while chosen is None and time.monotonic() - start < timeout:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
+                return []
+        for g in guns:
+            for d in g[1:]:
+                if d is None:
+                    continue
+                try:
+                    for e in d.read():
+                        if e.type == ecodes.EV_KEY and e.value == 1 and e.code in (ecodes.BTN_TOUCH, ecodes.KEY_Q):
+                            if e.code == ecodes.KEY_Q:
+                                return []
+                            chosen = chosen or g
+                except BlockingIOError:
+                    pass
+        screen.fill((12, 12, 18))
+        for f, s, y in ((font, "Podlaczone sa dwa pistolety", H // 2 - H // 12),
+                        (small, "Pociagnij spust pistoletu, ktory chcesz skalibrowac", H // 2),
+                        (small, "Q (tyl prawy) = anuluj", H // 2 + H // 20)):
+            img = f.render(s, True, (230, 230, 230))
+            screen.blit(img, img.get_rect(center=(W // 2, y)))
+        pygame.display.flip()
+        clock.tick(60)
+    for g in guns:
+        if g is not chosen:
+            for d in g[1:]:
+                if d is not None:
+                    try:
+                        d.ungrab()
+                    except OSError:
+                        pass
+                    d.close()
+    if chosen:
+        time.sleep(0.3)  # let go of the trigger: drop that press so it is not taken as the first point
+        for d in chosen[1:]:
+            if d is not None:
+                try:
+                    list(d.read())
+                except BlockingIOError:
+                    pass
+    return [chosen] if chosen else []
 
 
 if __name__ == "__main__":

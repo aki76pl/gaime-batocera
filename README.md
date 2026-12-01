@@ -30,6 +30,15 @@ the edge and reports positions far away in random directions. The jump guard hol
 more than `"jump_limit"` (fraction of the screen width, default 0.2, 0 = off) from the last good one until
 the next frame confirms it.
 
+The gun clamps its output to 99..9900, so a report on those limits means it lost the screen: it is treated as
+off-screen (`"raw_clamp"`, `[]` = off). Pulling the trigger shakes the gun, so a shot uses the aim from
+`"trigger_lookback_ms"` (default 60) before the pull and holds the crosshair there for `"trigger_hold_ms"`
+(default 80).
+
+`"gun_mode": "single"` or `"auto"` sets the gun's own trigger mode (autofire) through its HID config
+interface (USB interface 2, protocol from [gaime_mods](https://github.com/mattkanwisher/gaime_mods));
+`null` (default) leaves the gun alone.
+
 ## Default buttons
 
 | Gun | Batocera gun button | RetroArch default |
@@ -78,6 +87,15 @@ On the test screen `KEY_C` = more smoothing, `KEY_B` = less (level 0..10, the cr
 saved calibration, so only the smoothing changes. More smoothing = steadier aim, but the crosshair lags
 behind fast moves.
 
+## Two guns
+
+Every connected gun gets its own virtual lightgun: `GAIME Lightgun calibrated` (player 1) and
+`GAIME Lightgun P2 calibrated` (player 2). Players are fixed per USB port (`"players"` in the config, e.g.
+`{"1-2": 1, "3-2": 2}`; swap the numbers to swap the guns). Player 2 keeps its own calibration and smoothing in
+`"player2"` (it uses player 1's until it is calibrated). Hold `KEY_C` on the gun you want to calibrate; Ports →
+GAIME Kalibracja asks you to pull the trigger of the gun to calibrate when two are connected. The white
+border setting is shared.
+
 ## White border in games
 
 Shoot the **"Biala ramka w grach"** box on the test screen to turn the white lightgun border on/off (it is
@@ -95,6 +113,8 @@ który Batocera sama rozpoznaje jako lightgun. Instalacja: `sh install.sh` na Ba
 przytrzymaj C przez 3 s albo Porty → „GAIME Kalibracja”: celuj w czerwone krzyżyki i naciskaj spust, na ekranie testowym `Space` zapisuje. Wygładzanie (0–10): na ekranie testowym `C` mocniej,
 `B` słabiej; bez kalibracji: Porty → „GAIME Wygladzanie”. Biała ramka w grach: strzel w pole „Biala ramka
 w grach” na ekranie testowym. Filtr skoków odrzuca nagłe przeskoki celownika na czarnym lub białym obrazie.
+Strzał trafia tam, gdzie celowałeś tuż przed pociągnięciem spustu. Dwa pistolety: gracz 1 i 2 są przypisani do
+portów USB, każdy ma własną kalibrację (przytrzymaj C na pistolecie, który chcesz skalibrować).
 
 ## License
 
