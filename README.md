@@ -86,7 +86,9 @@ a shot off the screen starts over, `KEY_Q` cancels.
 ## Smoothing
 
 On the test screen `KEY_C` = more smoothing, `KEY_B` = less (level 0..10, the crosshair changes live),
-`KEY_SPACE` saves it with the calibration. Ports → **GAIME Wygladzanie** opens the same test screen with the
+`KEY_SPACE` saves it with the calibration. Shoot the **"Cofniecie strzalu"** box to switch the shot lookback
+between 0, 30, 60 and 100 ms (`"trigger_lookback_ms"`, per player): the yellow test shots use it the way the
+daemon does in games, so shoot a few targets with each value and keep the one that lands closest. Ports → **GAIME Wygladzanie** opens the same test screen with the
 saved calibration, so only the smoothing changes. More smoothing = steadier aim, but the crosshair lags
 behind fast moves.
 
@@ -114,6 +116,7 @@ The version is in `gaime/gaime_core.py` (`VERSION`), in the log on every daemon 
 
 | Version | Date | What changed |
 |---|---|---|
+| 2.2 | 2026-12-01 | Shot lookback (0/30/60/100 ms) set per player on the test screen; test shots use it |
 | 2.1 | 2026-12-01 | Calibration: 3 shots per target, shots on the 99/9900 clamp refused, outlier shots and targets taken again, 400 ms between shots, `--grid` margin 8% |
 | 2.0 | 2026-12-01 | Two guns (player per USB port, own calibration), shot uses the aim from before the trigger pull, 99/9900 clamp = off-screen, optional gun trigger mode |
 | 1.4 | 2026-11-30 | Calibration screen on Batocera 38 (Xorg) |

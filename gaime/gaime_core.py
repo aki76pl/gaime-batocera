@@ -15,7 +15,7 @@ import subprocess
 import evdev
 from evdev import ecodes
 
-VERSION = "2.1"  # see "Versions" in README.md
+VERSION = "2.2"  # see "Versions" in README.md
 
 VENDOR_ID = 0x2E2C
 PRODUCT_ID = 0x0631
@@ -270,7 +270,7 @@ def find_gun() -> tuple[evdev.InputDevice | None, evdev.InputDevice | None]:
 # ---- Players (two guns) ---------------------------------------------------------------------------
 # config "players" maps a USB port to a player number. Player 1 uses the top-level settings; player N keeps
 # its own calibration/smoothing/edge in config "playerN" (missing keys fall back to player 1).
-PLAYER_KEYS = ("calibration", "filter", "edge")
+PLAYER_KEYS = ("calibration", "filter", "edge", "trigger_lookback_ms")
 
 
 def virtual_name(player: int) -> str:

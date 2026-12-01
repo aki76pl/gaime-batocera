@@ -8,6 +8,7 @@ limits (too close to the screen edge) is refused, and a shot far from the other 
 dropped and taken again. Each target uses the per-axis median of its shots. After the last target a
 least-squares fit through all targets sends one target that does not fit the others back to be shot again.
 Test screen: trigger = test shot, C = more smoothing, B = less smoothing (level 0..10, live), Space = save,
+shot at the "shot lookback" box = 0/30/60/100 ms (test shots use it, like the daemon),
 shot at the "white border" box = border on/off (shown here, drawn by Batocera in games), shot off the
 screen = calibrate again, Q = cancel. --smoothing opens the test screen with the saved calibration
 (then only smoothing and border are saved).
@@ -46,6 +47,7 @@ SAMPLE_MS = 200
 SHOTS = 3  # shots per target
 SHOT_SPREAD = 350  # raw units: a shot further than this from the other shots' median is taken again
 SHOT_GAP_MS = 400  # ignore trigger re-edges (switch flutter) closer than this
+LOOKBACK_STEPS = (0, 30, 60, 100)  # ms, shot at the lookback box cycles through these
 FIT_OUTLIER_PX = 0.03  # a target whose fit residual exceeds max(this * screen width, 3 x median) is shot again
 
 
@@ -139,7 +141,11 @@ def main():
     jump = cfg["filter"].get("jump_limit", 0.2) * W
     borders = bool(cfg.get("borders"))
     border_white, border_black = core.border_width(W)
-    toggle_box = pygame.Rect(W // 2 - W // 7, int(H * 0.76), 2 * (W // 7), H // 11)
+    gap = W // 80
+    toggle_box = pygame.Rect(W // 2 - 2 * (W // 7) - gap, int(H * 0.76), 2 * (W // 7), H // 11)
+    lookback_box = pygame.Rect(W // 2 + gap, int(H * 0.76), 2 * (W // 7), H // 11)
+    lookback = int(cfg.get("trigger_lookback_ms", 0) or 0)
+    aim_history: list[tuple[float, float, float]] = []  # (ms, x, y) of the test crosshair
 
     def make_filter():
         p = core.smoothing_params(level)
@@ -299,19 +305,35 @@ def main():
                 sx, sy = nx * W, ny * H
                 if use_filter:
                     sx, sy = filt.process(raw[0], raw[1], (sx, sy), now)
-                if trigger and toggle_box.collidepoint(sx, sy):
-                    borders = not borders
-                    print("borders", borders, flush=True)
-                elif trigger:
-                    hits.append((int(sx), int(sy)))
+                aim_history.append((now, sx, sy))
+                while aim_history and now - aim_history[0][0] > max(LOOKBACK_STEPS) + 200:
+                    aim_history.pop(0)
+                if trigger:
+                    # the shot uses the aim from `lookback` ms before the pull, as the daemon does in games
+                    old = [(x, y) for t, x, y in aim_history if now - t >= lookback]
+                    px, py = old[-1] if old else (sx, sy)
+                    if toggle_box.collidepoint(px, py):
+                        borders = not borders
+                        print("borders", borders, flush=True)
+                    elif lookback_box.collidepoint(px, py):
+                        later = [v for v in LOOKBACK_STEPS if v > lookback]
+                        lookback = later[0] if later else LOOKBACK_STEPS[0]
+                        hits.clear()
+                        print("trigger lookback ms", lookback, flush=True)
+                    else:
+                        hits.append((int(px), int(py)))
             else:
-                filt.reset()
+                filt.reset(); aim_history.clear()
             # white border toggle (shoot it)
             pygame.draw.rect(screen, (40, 90, 50) if borders else (60, 40, 40), toggle_box)
             pygame.draw.rect(screen, (230, 230, 230), toggle_box, 3)
             img = small.render(f"Biala ramka w grach: {'TAK' if borders else 'NIE'}  (strzel tutaj)", True,
                                (240, 240, 240))
             screen.blit(img, img.get_rect(center=toggle_box.center))
+            pygame.draw.rect(screen, (40, 60, 90), lookback_box)
+            pygame.draw.rect(screen, (230, 230, 230), lookback_box, 3)
+            img = small.render(f"Cofniecie strzalu: {lookback} ms  (strzel tutaj)", True, (240, 240, 240))
+            screen.blit(img, img.get_rect(center=lookback_box.center))
             if in_range:
                 crosshair(int(sx), int(sy), (60, 220, 255))
             for hx, hy in hits[-30:]:
@@ -349,11 +371,12 @@ def main():
     f = dict(core.player_config(cfg, player)["filter"])
     f.update(core.smoothing_params(level))
     core.store_player(cfg, player, "filter", f)
+    core.store_player(cfg, player, "trigger_lookback_ms", lookback)
     cfg["borders"] = borders
     if players_changed:
         cfg["players"] = {**(cfg.get("players") or {}), port: player}
     core.save_config(cfg)
-    print("saved", core.CONFIG_PATH, "player", player, "smoothing", f, "borders", borders,
+    print("saved", core.CONFIG_PATH, "player", player, "smoothing", f, "borders", borders, "lookback", lookback,
           "calibration", result or "unchanged")
     return 0
 
