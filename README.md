@@ -142,4 +142,4 @@ portów USB, każdy ma własną kalibrację (przytrzymaj C na pistolecie, który
 
 ## License
 
-Private, non-commercial use only. Sharing, redistribution or commercial use requires the author's prior consent, see [LICENSE](LICENSE).
+[PolyForm Noncommercial License 1.0.0](LICENSE): free to use, modify and share for any noncommercial purpose; commercial use is not permitted. Keep the `Required Notice` line when you share the software.
