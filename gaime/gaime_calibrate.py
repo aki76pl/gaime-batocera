@@ -31,9 +31,16 @@ if os.path.exists(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("WA
     os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
     os.environ.setdefault("SDL_VIDEODRIVER", "wayland")
 else:
-    # older Batocera (e.g. 38 on x86): Xorg + openbox
+    # Xorg + openbox (Batocera 38, and 44 on x86); 44 locks the display with an auth cookie
     os.environ.setdefault("DISPLAY", ":0")
     os.environ.setdefault("SDL_VIDEODRIVER", "x11")
+    if "XAUTHORITY" not in os.environ:
+        import glob
+        for _auth in ["/var/lib/.Xauthority"] + sorted(glob.glob("/userdata/system/.serverauth.*"), key=os.path.getmtime,
+                                                         reverse=True):
+            if os.path.exists(_auth):
+                os.environ["XAUTHORITY"] = _auth
+                break
 
 import pygame  # noqa: E402
 from evdev import ecodes  # noqa: E402
