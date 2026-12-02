@@ -116,6 +116,7 @@ The version is in `gaime/gaime_core.py` (`VERSION`), in the log on every daemon 
 
 | Version | Date | What changed |
 |---|---|---|
+| 2.5 | 2026-12-02 | Calibration: white border always shown while shooting the targets; a fit that is still far off after the retry is refused and the calibration starts over |
 | 2.4 | 2026-12-02 | Calibration screen on Batocera 44 x86 (Xorg with an auth cookie) |
 | 2.3 | 2026-12-01 | Calibration: 200 ms between shots (was 400), a shot that comes too fast says so on screen |
 | 2.2 | 2026-12-01 | Shot lookback (0/30/60/100 ms) set per player on the test screen; test shots use it |

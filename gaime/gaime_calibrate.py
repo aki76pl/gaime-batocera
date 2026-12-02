@@ -55,6 +55,7 @@ SHOTS = 3  # shots per target
 SHOT_SPREAD = 350  # raw units: a shot further than this from the other shots' median is taken again
 SHOT_GAP_MS = 200  # ignore trigger re-edges (switch flutter) closer than this
 LOOKBACK_STEPS = (0, 30, 60, 100)  # ms, shot at the lookback box cycles through these
+FIT_FAIL_PX = 0.08  # still off by more than this * screen width after the retry = calibration failed, start over
 FIT_OUTLIER_PX = 0.03  # a target whose fit residual exceeds max(this * screen width, 3 x median) is shot again
 
 
@@ -126,12 +127,13 @@ def main():
         return len(points) == len(targets) and None not in points
 
     def fit_outlier():
-        """Least-squares homography through all targets; the worst target if it does not fit the others."""
+        """Least-squares homography through all targets: (worst target if it does not fit the others and was not
+        shot again yet, largest residual in px)."""
         if args.grid or len(points) < 6:
-            return None
+            return None, 0.0
         h = core.homography([list(p) for p in points], [list(t) for t in targets])
         if h is None:
-            return None
+            return None, float("inf")
         res = []
         for (rx, ry), (tx, ty) in zip(points, targets):
             nx, ny = core.apply_homography(h, rx, ry)
@@ -139,8 +141,8 @@ def main():
         print("fit residuals px", [round(r) for r in res], flush=True)
         worst = max(range(len(res)), key=res.__getitem__)
         if res[worst] > max(FIT_OUTLIER_PX * W, 3 * statistics.median(res)) and worst not in redone:
-            return worst
-        return None
+            return worst, res[worst]
+        return None, res[worst]
 
     mapper = None
     level = core.smoothing_level(cfg["filter"])
@@ -158,8 +160,8 @@ def main():
         p = core.smoothing_params(level)
         return core.CameraFrameFilter(p["min_cutoff"], p["beta"], prediction_ms, jump), p["mode"] == "frames"
 
-    def draw_border():
-        if borders:
+    def draw_border(force=False):
+        if borders or force:
             pygame.draw.rect(screen, (255, 255, 255), screen.get_rect().inflate(-2 * border_black, -2 * border_black),
                              border_white)
 
@@ -231,7 +233,9 @@ def main():
             break
 
         screen.fill((12, 12, 18))
-        draw_border()  # calibrate and test with the same picture edge the gun will see in games
+        # the gun finds the screen by its edge: always show the white border while shooting the targets (the
+        # screen is dark), on the test screen show it as it will be in games
+        draw_border(force=not complete())
         if not complete():
             i = current()
             if back and shots:
@@ -270,11 +274,16 @@ def main():
                             print("point", i + 1, points[i], "from", shots, flush=True)
                             shots.clear()
                             if complete():
-                                bad = fit_outlier()
+                                bad, worst_px = fit_outlier()
                                 if bad is not None:
                                     print("point", bad + 1, "does not fit the others, shoot it again", flush=True)
                                     points[bad] = None; redone.add(bad)
                                     message = f"Punkt {bad + 1} nie pasuje do pozostalych - strzel w niego jeszcze raz"
+                                elif worst_px > FIT_FAIL_PX * W:
+                                    print(f"calibration failed (worst residual {worst_px:.0f} px), start over", flush=True)
+                                    points.clear(); redone.clear()
+                                    message = ("Kalibracja nieudana - pistolet gubil ekran. Stan na wprost ekranu, "
+                                               "2-3 m od niego, i sprobuj jeszcze raz")
                                 else:
                                     mapper = core.Mapper(build_cal(), cfg.get("edge"))
                                     filt.reset(); hits.clear()

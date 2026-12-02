@@ -15,7 +15,7 @@ import subprocess
 import evdev
 from evdev import ecodes
 
-VERSION = "2.4"  # see "Versions" in README.md
+VERSION = "2.5"  # see "Versions" in README.md
 
 VENDOR_ID = 0x2E2C
 PRODUCT_ID = 0x0631
